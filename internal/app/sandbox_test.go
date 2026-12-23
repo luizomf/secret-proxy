@@ -388,7 +388,7 @@ func TestInternalAddrOwnNetworks(t *testing.T) {
 	t.Cleanup(func() { interfaceAddrs = old }) // after the env's cleanup
 	interfaceAddrs = func() ([]net.Addr, error) {
 		var out []net.Addr
-		for _, c := range []string{"2804:2fec:18e:1400::1/64", "203.0.114.10/24"} {
+		for _, c := range []string{"3fff:2:0:1400::1/64", "203.0.114.10/24"} {
 			ip, n, _ := net.ParseCIDR(c)
 			n.IP = ip.To16() // as the OS hands them: 16 bytes, IPv4 mask
 			out = append(out, n)
@@ -396,7 +396,7 @@ func TestInternalAddrOwnNetworks(t *testing.T) {
 		return out, nil
 	}
 	for a, want := range map[string]bool{
-		"2804:2fec:18e:1400::dead:1": true, "2804:2fec:18e:1401::1": false,
+		"3fff:2:0:1400::dead:1": true, "3fff:2:0:1401::1": false,
 		"203.0.114.77": true, "203.0.115.1": false, "1.1.1.1": false,
 	} {
 		if got := internalAddr(netip.MustParseAddr(a)); got != want {
