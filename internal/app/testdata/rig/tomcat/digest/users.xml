@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The rig's Digest account; rig_digest_test.go stores the same password. -->
+<tomcat-users>
+  <user username="rig-digest" password="rig digest pw, not a secret" roles="rig"/>
+</tomcat-users>

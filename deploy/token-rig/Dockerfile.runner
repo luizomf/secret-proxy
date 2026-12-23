@@ -1,0 +1,5 @@
+# The rig's client side: Go (builds the proxy), curl, jq, openssl, crane.
+ARG GO=1.27
+FROM golang:${GO}
+RUN apt-get update && apt-get install -y --no-install-recommends jq openssl && rm -rf /var/lib/apt/lists/*
+RUN GOBIN=/usr/local/bin go install github.com/google/go-containerregistry/cmd/crane@v0.20.6

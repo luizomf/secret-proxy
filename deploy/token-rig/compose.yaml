@@ -1,0 +1,60 @@
+# Third-party servers for the token rig (rig.sh starts and stops it).
+name: sp-token-rig
+networks:
+  rig: {}
+services:
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.4
+    command: ["start-dev", "--import-realm", "--http-enabled=false", "--https-port=8443",
+      "--https-certificate-file=/certs/keycloak.crt", "--https-certificate-key-file=/certs/keycloak.key",
+      "--hostname=https://keycloak.rig.test:8443"]
+    volumes: ["${WORK}/certs:/certs:ro", "./realm.json:/opt/keycloak/data/import/realm.json:ro"]
+    networks: {rig: {aliases: [keycloak.rig.test]}}
+  hydra:
+    image: oryd/hydra:v2.3.0
+    command: ["serve", "all"]
+    environment:
+      DSN: memory
+      SECRETS_SYSTEM: rig-system-secret-0123456789abcdef
+      URLS_SELF_ISSUER: https://hydra.rig.test:4444/
+      URLS_SELF_PUBLIC: https://hydra.rig.test:4444/
+      SERVE_TLS_ENABLED: "true"
+      SERVE_TLS_CERT_PATH: /certs/hydra.crt
+      SERVE_TLS_KEY_PATH: /certs/hydra.key
+    volumes: ["${WORK}/certs:/certs:ro"]
+    networks: {rig: {aliases: [hydra.rig.test]}}
+  auth:
+    image: cesanta/docker_auth:1
+    command: ["/work/auth_config.yml"]
+    volumes: ["${WORK}/certs:/certs:ro", "${WORK}/auth_config.yml:/work/auth_config.yml:ro"]
+    networks: {rig: {aliases: [auth.rig.test]}}
+  registry:
+    image: registry:2
+    environment:
+      REGISTRY_HTTP_ADDR: 0.0.0.0:443
+      REGISTRY_HTTP_TLS_CERTIFICATE: /certs/registry.crt
+      REGISTRY_HTTP_TLS_KEY: /certs/registry.key
+      REGISTRY_AUTH: token
+      REGISTRY_AUTH_TOKEN_REALM: https://auth.rig.test:5001/auth
+      REGISTRY_AUTH_TOKEN_SERVICE: rig-registry
+      REGISTRY_AUTH_TOKEN_ISSUER: Rig auth
+      REGISTRY_AUTH_TOKEN_ROOTCERTBUNDLE: /certs/token.crt
+    volumes: ["${WORK}/certs:/certs:ro"]
+    networks: {rig: {aliases: [registry.rig.test]}}
+  runner:
+    build: {context: ., dockerfile: Dockerfile.runner}
+    image: sp-token-rig-runner
+    profiles: [run]
+    user: "${RUNAS}"
+    environment: {HOME: /tmp, GOCACHE: /cache/build, GOMODCACHE: /cache/mod, GOFLAGS: -buildvcs=false, GOTOOLCHAIN: local}
+    volumes: ["${SRC}:/src:ro", "${WORK}:/work", "gocache:/cache/build", "gomod:/cache/mod"]
+    working_dir: /src
+    entrypoint: ["bash", "/src/deploy/token-rig/scenarios.sh"]
+    # The slow token endpoint (slowrelay) runs in the runner itself.
+    extra_hosts: ["kcslow.rig.test:127.0.0.1"]
+    networks: {rig: {}}
+volumes:
+  # Named volumes, not a host cache folder (rig.sh says why); external, so
+  # down -v leaves the warm caches alone.
+  gocache: {external: true, name: secret-proxy-linux-gocache}
+  gomod: {external: true, name: secret-proxy-linux-gomod}

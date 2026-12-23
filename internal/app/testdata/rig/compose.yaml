@@ -1,0 +1,403 @@
+# The rig: real third-party servers that rig_test.go sends requests to
+# through the proxy, so how real parsers read what the proxy swaps is
+# run, not reasoned. Each service serves TLS on 8443 with the leaf in
+# $RIG_DIR/certs (signed by a CA the test makes, never committed) and
+# writes one JSON line per request to $RIG_DIR/out/<service>.log (with
+# the request's X-Rig-Id as "id"), which the test reads directly: an echo
+# through the proxy would come back scrubbed. Ports are published on
+# loopback only. Images are pinned: the parsers are what's under test.
+#
+# Adding a server: a service here (same volumes, port 8443 published on
+# 127.0.0.1), its files in a folder of its own, and rigServers in
+# rig_test.go.
+services:
+  nginx:
+    image: nginx:1.31.10-alpine
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ${RIG_DIR}/certs:/certs:ro
+      - ${RIG_DIR}/out:/out
+    ports: ["127.0.0.1::8443"]
+
+  tomcat:
+    image: tomcat:11.0.30-jre21
+    environment: { UMASK: "0022" } # its default, 0027, hides the log from the test on Linux
+    volumes:
+      - ./tomcat/server.xml:/usr/local/tomcat/conf/server.xml:ro
+      - ./tomcat/ROOT:/usr/local/tomcat/webapps/ROOT:ro
+      - ./tomcat/digest:/rig/digest:ro
+      - ./tomcat/contexts:/usr/local/tomcat/conf/Catalina/localhost:ro
+      - ${RIG_DIR}/certs:/certs:ro
+      - ${RIG_DIR}/out:/out
+    ports: ["127.0.0.1::8443"]
+
+  # HTTP Digest (the digest binding): Tomcat's DigestAuthenticator under
+  # /digest-md5, /digest-sha256 and /digest-sha512256 (tomcat/contexts),
+  # and httpd's mod_auth_digest, which proves a login back with rspauth.
+  httpd:
+    image: httpd:2.4.66-alpine
+    volumes:
+      - ./httpd/httpd.conf:/usr/local/apache2/conf/httpd.conf:ro
+      - ./httpd:/rig:ro
+      - ${RIG_DIR}/certs:/certs:ro
+    ports: ["127.0.0.1::8443"]
+
+  flask:
+    build: ./flask
+    image: secret-proxy-rig-flask:3.1.3 # Flask and Werkzeug only; app.py is mounted
+    volumes:
+      - ./flask/app.py:/app.py:ro
+      - ${RIG_DIR}/certs:/certs:ro
+      - ${RIG_DIR}/out:/out
+    ports: ["127.0.0.1::8443"]
+
+  # Envoy's decompressor (gzip, br, zstd request bodies) in front of
+  # Flask: what a compressed body the proxy swapped in says, parsed.
+  envoy:
+    image: envoyproxy/envoy:v1.40.2
+    command: ["envoy", "-c", "/envoy.yaml", "--log-level", "warn"]
+    depends_on: [flask]
+    volumes:
+      - ./envoy/envoy.yaml:/envoy.yaml:ro
+      - ${RIG_DIR}/certs:/certs:ro
+    ports: ["127.0.0.1::8443"]
+
+  # Libraries real APIs use, on what the proxy computes: PyJWT verifies
+  # the JWTs it signs, PyNaCl (libsodium) opens the boxes it seals, pyotp
+  # checks the TOTP codes it makes, google-crc32c checks the checksums it
+  # recomputes.
+  pyapi:
+    build: ./pyapi
+    image: secret-proxy-rig-pyapi:4 # Flask, PyJWT, PyNaCl, pyotp and google-crc32c; app.py is mounted
+    volumes:
+      - ./pyapi/app.py:/app.py:ro
+      - ${RIG_DIR}/certs:/certs:ro
+      - ${RIG_DIR}/out:/out
+    ports: ["127.0.0.1::8443"]
+
+  # Azure Storage's emulator (the azure binding's Shared Key): Blob on
+  # 8443, Table on 8444, Queue on 8445, path-style URLs, one account
+  # whose key is testdata, not a secret (rig_signers_test.go has it too).
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite:3.38.0
+    command: >-
+      azurite --blobHost 0.0.0.0 --blobPort 8443 --tableHost 0.0.0.0 --tablePort 8444
+      --queueHost 0.0.0.0 --queuePort 8445 --cert /certs/server.crt --key /certs/server.key
+      --disableProductStyleUrl --inMemoryPersistence --skipApiVersionCheck --loose
+    environment:
+      AZURITE_ACCOUNTS: "rigaccount:cmlnIGF6dXJpdGUgYWNjb3VudCBrZXksIG5vdCBhIHNlY3JldCwgcGFkZGVkIHRvIDY0IGJ5dGVzLi4uLi4u"
+    volumes:
+      - ${RIG_DIR}/certs:/certs:ro
+    ports: ["127.0.0.1::8443", "127.0.0.1::8444", "127.0.0.1::8445"]
+
+  # NTLM (the ntlm binding): a keep-alive HTTPS server whose logins
+  # pyspnego's NTLM acceptor checks (MS-NLMP, NTLMv2, MIC; channel
+  # binding required under /epa), one account in ntlm/users (testdata).
+  ntlm:
+    build: ./ntlm
+    image: secret-proxy-rig-ntlm:0.12.0 # pyspnego only; app.py is mounted
+    environment:
+      NTLM_USER_FILE: /rig/users
+    volumes:
+      - ./ntlm/app.py:/app.py:ro
+      - ./ntlm/users:/rig/users:ro
+      - ${RIG_DIR}/certs:/certs:ro
+      - ${RIG_DIR}/out:/out
+    ports: ["127.0.0.1::8443"]
+
+  # A real API that creates tokens and shows each once (issued_by store),
+  # and a real 2FA login (totp): Gitea, its users made by the test (gitea
+  # admin user create).
+  gitea:
+    image: gitea/gitea:28.4.0-rootless
+    environment:
+      GITEA__security__INSTALL_LOCK: "true"
+      GITEA__database__DB_TYPE: sqlite3
+      GITEA__server__PROTOCOL: https
+      GITEA__server__HTTP_PORT: "8443"
+      GITEA__server__CERT_FILE: /certs/server.crt
+      GITEA__server__KEY_FILE: /certs/server.key
+      GITEA__server__ROOT_URL: https://gitea.rig.proxytest.invalid/
+    volumes:
+      - ${RIG_DIR}/certs:/certs:ro
+    ports: ["127.0.0.1::8443"]
+
+  # AWS APIs (moto): IAM answers in XML, KMS takes base64 in AWS's JSON
+  # protocol. After the first 3 actions (the test makes an admin) every
+  # request must be signed by a key IAM issued, signature checked.
+  moto:
+    image: motoserver/moto:5.1.18
+    entrypoint: ["/usr/local/bin/moto_server", "-H", "0.0.0.0", "-p", "8443", "-c", "/certs/server.crt", "-k", "/certs/server.key"]
+    environment:
+      INITIAL_NO_AUTH_ACTION_COUNT: "3"
+    volumes:
+      - ${RIG_DIR}/certs:/certs:ro
+    ports: ["127.0.0.1::8443"]
+
+  # Client certificates: TLS 1.3 on 8443, TLS 1.2 on 8444; the client CA
+  # is the rig CA (certs/client-ca.crt).
+  # A WebSocket server for the first-message swap (websockets).
+  ws:
+    build: ./ws
+    image: secret-proxy-rig-ws:17.4 # the library only; app.py is mounted
+    volumes:
+      - ./ws/app.py:/app.py:ro
+      - ${RIG_DIR}/certs:/certs:ro
+      - ${RIG_DIR}/out:/out
+    ports: ["127.0.0.1::8443"]
+
+  # A gRPC server (grpcio, HTTP/2 only): an h2-only client's metadata
+  # swapped, a stream answered message by message, trailers scrubbed.
+  grpc:
+    build: ./grpc
+    image: secret-proxy-rig-grpc:1.86.1 # the library only; app.py is mounted
+    volumes:
+      - ./grpc/app.py:/app.py:ro
+      - ${RIG_DIR}/certs:/certs:ro
+      - ${RIG_DIR}/out:/out
+    ports: ["127.0.0.1::8443"]
+
+  nginx-mtls:
+    image: nginx:1.31.10-alpine
+    volumes:
+      - ./nginx-mtls/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ${RIG_DIR}/certs:/certs:ro
+    ports: ["127.0.0.1::8443", "127.0.0.1::8444"]
+
+  # A real kube-apiserver (no node: no agent, no privileges). Its admin
+  # kubeconfig (client-certificate auth) lands in $RIG_DIR/out/k3s.yaml.
+  k3s:
+    image: rancher/k3s:v1.34.1-k3s1
+    command: >-
+      server --disable-agent --https-listen-port 8443
+      --tls-san k3s.rig.proxytest.invalid
+      --disable traefik,servicelb,metrics-server,local-storage,coredns
+      --write-kubeconfig /out/k3s.yaml --write-kubeconfig-mode 644
+    volumes:
+      - ${RIG_DIR}/out:/out
+    ports: ["127.0.0.1::8443"]
+
+  # The GPG relay: gpg-host runs a dedicated gpg-agent and `secret-proxy
+  # gpg-relay` (the Linux build in $RIG_DIR/bin) on a shared volume;
+  # gpg-alpine (GnuPG 2.5) and gpg-ubuntu (2.4), with no network, sign
+  # and decrypt through it with real gpg and git (gpg/sandbox.sh).
+  gpg-host:
+    build: { context: ./gpg, args: { BASE: "alpine:3.25" } }
+    image: secret-proxy-rig-gpg:alpine-3.25
+    command: ["sh", "/rig/host.sh"]
+    volumes:
+      - ./gpg:/rig:ro
+      - ${RIG_DIR}/bin:/opt/bin:ro
+      - ${RIG_DIR}/out:/out
+      - gpg-relay:/relay
+
+  gpg-alpine:
+    build: { context: ./gpg, args: { BASE: "alpine:3.25" } }
+    image: secret-proxy-rig-gpg:alpine-3.25
+    network_mode: none
+    command: ["sh", "/rig/sandbox.sh", "main"]
+    volumes:
+      - ./gpg:/rig:ro
+      - gpg-relay:/relay:ro
+
+  gpg-ubuntu:
+    build: { context: ./gpg, args: { BASE: "ubuntu:24.04" } }
+    image: secret-proxy-rig-gpg:ubuntu-24.04
+    network_mode: none
+    command: ["sh", "/rig/sandbox.sh", "extra"]
+    volumes:
+      - ./gpg:/rig:ro
+      - gpg-relay:/relay:ro
+
+  # The SMTP relay: Mailpit as the mail servers, each with an account
+  # file ($RIG_DIR/smtp/auth, the test's random passwords): STARTTLS on
+  # 587 (also reached as nocert.mail..., a name its certificate lacks),
+  # implicit TLS on 465, and one offering no STARTTLS that would take a
+  # sign-in in plain text. smtp-host runs `secret-proxy smtp-relay` with
+  # the config and store in $RIG_DIR/smtp; smtp-sandbox, with no network,
+  # sends through it with Python, curl and git send-email
+  # (smtp/sandbox.sh). The test reads what each server got from its API.
+  mail-starttls:
+    image: axllent/mailpit:v1.29.7
+    command: >-
+      --smtp [::]:587 --smtp-tls-cert /certs/server.crt --smtp-tls-key /certs/server.key
+      --smtp-require-starttls --smtp-auth-file /smtp/auth --tags-username --smtp-disable-rdns
+    volumes:
+      - ${RIG_DIR}/certs:/certs:ro
+      - ${RIG_DIR}/smtp:/smtp:ro
+    networks:
+      default:
+        aliases: [starttls.mail.rig.proxytest.invalid, nocert.mail.rig.proxytest.invalid]
+    ports: ["127.0.0.1::8025"]
+
+  mail-tls:
+    image: axllent/mailpit:v1.29.7
+    command: >-
+      --smtp [::]:465 --smtp-tls-cert /certs/server.crt --smtp-tls-key /certs/server.key
+      --smtp-require-tls --smtp-auth-file /smtp/auth --tags-username --smtp-disable-rdns
+    volumes:
+      - ${RIG_DIR}/certs:/certs:ro
+      - ${RIG_DIR}/smtp:/smtp:ro
+    networks:
+      default:
+        aliases: [tls.mail.rig.proxytest.invalid]
+    ports: ["127.0.0.1::8025"]
+
+  mail-plain:
+    image: axllent/mailpit:v1.29.7
+    command: >-
+      --smtp [::]:587 --smtp-auth-file /smtp/auth --smtp-auth-allow-insecure
+      --tags-username --smtp-disable-rdns
+    volumes:
+      - ${RIG_DIR}/smtp:/smtp:ro
+    networks:
+      default:
+        aliases: [plain.mail.rig.proxytest.invalid]
+    ports: ["127.0.0.1::8025"]
+
+  # XOAUTH2: Dovecot's submission server (oauth.mail...) takes only AUTH
+  # XOAUTH2, checks each token with oauth-idp and relays to mail-sink.
+  # oauth-idp is also the relay's token endpoint (oauth.rig...:8443), its
+  # refresh tokens rotating and good once.
+  mail-oauth:
+    build: ./oauth-mail
+    image: secret-proxy-rig-dovecot:2.4-alpine-3.25
+    volumes:
+      - ./oauth-mail/dovecot.conf:/etc/dovecot/dovecot.conf:ro
+      - ${RIG_DIR}/certs:/certs:ro
+    networks:
+      default:
+        aliases: [oauth.mail.rig.proxytest.invalid]
+  oauth-idp:
+    image: python:3.15-alpine
+    command: ["python", "/idp.py"]
+    volumes:
+      - ./oauth-mail/idp.py:/idp.py:ro
+      - ${RIG_DIR}/certs:/certs:ro
+      - ${RIG_DIR}/smtp:/smtp:ro
+      - ${RIG_DIR}/out:/out
+    networks:
+      default:
+        aliases: [oauth.rig.proxytest.invalid]
+  mail-sink:
+    image: axllent/mailpit:v1.29.7
+    command: ["--smtp-disable-rdns"]
+    ports: ["127.0.0.1::8025"]
+
+  smtp-host:
+    image: alpine:3.25
+    command:
+      - sh
+      - -c
+      - >-
+        /opt/bin/secret-proxy -config /smtp/config.json smtp-relay -sandbox rig-mail
+        -listen /relay/smtp.sock -log /out/smtp-relay.log &
+        while [ ! -S /relay/smtp.sock ]; do sleep 0.1; done; touch /out/smtp-ready; wait
+    volumes:
+      - ${RIG_DIR}/bin:/opt/bin:ro
+      - ${RIG_DIR}/smtp:/smtp:ro
+      - ${RIG_DIR}/smtp/store:/smtp/store # an oauth account's rotated refresh token
+      - ${RIG_DIR}/certs:/certs:ro
+      - ${RIG_DIR}/out:/out
+      - smtp-relay:/relay
+
+  smtp-sandbox:
+    build: ./smtp
+    image: secret-proxy-rig-smtp:alpine-3.25
+    network_mode: none
+    entrypoint: ["/opt/bin/secret-proxy", "bridge", "-listen", "127.0.0.1:2525", "-socket", "/relay/smtp.sock"]
+    command: ["sh", "/rig/sandbox.sh"]
+    volumes:
+      - ./smtp:/rig:ro
+      - ${RIG_DIR}/bin:/opt/bin:ro
+      - smtp-relay:/relay:ro
+
+  # The reading relays: Dovecot (mail-read, mail-read/dovecot.conf) holds
+  # one mailbox over IMAP and POP3, each with STARTTLS and implicit TLS,
+  # a password ($RIG_DIR/mailread/passwd) and XOAUTH2 checked with
+  # read-idp; mail-read-plain serves it with no TLS at all (a password in
+  # plain text, which the relays must refuse). read-idp is an
+  # oauth-mail/idp.py of its own: its refresh token and log are in
+  # $RIG_DIR/mailread and $RIG_DIR/mailread-out, apart from the SMTP
+  # rig's. mailread-host runs `secret-proxy imap-relay` and `pop3-relay`
+  # (one state folder: an oauth account's renewals take turns);
+  # mailread-sandbox, with no network, reads through them with Python's
+  # imaplib and poplib and curl (mail-read/sandbox.sh).
+  mail-read:
+    build: ./mail-read
+    image: secret-proxy-rig-dovecot-read:2.4-alpine-3.25
+    volumes:
+      - ./mail-read/dovecot.conf:/etc/dovecot/dovecot.conf:ro
+      - ${RIG_DIR}/certs:/certs:ro
+      - ${RIG_DIR}/mailread:/mailread:ro
+    networks:
+      default:
+        aliases: [imap.rig.proxytest.invalid, nocert-imap.rig.proxytest.invalid]
+    ports: ["127.0.0.1::993", "127.0.0.1::995"] # the test signs in there itself too
+  mail-read-plain:
+    image: secret-proxy-rig-dovecot-read:2.4-alpine-3.25
+    volumes:
+      - ./mail-read/dovecot-plain.conf:/etc/dovecot/dovecot.conf:ro
+      - ${RIG_DIR}/mailread:/mailread:ro
+    networks:
+      default:
+        aliases: [plain-imap.rig.proxytest.invalid]
+  read-idp:
+    image: python:3.15-alpine
+    command: ["python", "/idp.py"]
+    volumes:
+      - ./oauth-mail/idp.py:/idp.py:ro
+      - ${RIG_DIR}/certs:/certs:ro
+      - ${RIG_DIR}/mailread:/smtp:ro
+      - ${RIG_DIR}/mailread-out:/out
+    networks:
+      default:
+        aliases: [read-oauth.rig.proxytest.invalid]
+
+  mailread-host:
+    image: alpine:3.25
+    command:
+      - sh
+      - -c
+      - >-
+        /opt/bin/secret-proxy -config /mailread/config.json imap-relay -sandbox rig-read
+        -listen /relay/imap.sock -log /out/imap-relay.log &
+        /opt/bin/secret-proxy -config /mailread/config.json pop3-relay -sandbox rig-read
+        -listen /relay/pop3.sock -log /out/pop3-relay.log &
+        while [ ! -S /relay/imap.sock ] || [ ! -S /relay/pop3.sock ]; do sleep 0.1; done;
+        touch /out/mailread-ready; wait
+    volumes:
+      - ${RIG_DIR}/bin:/opt/bin:ro
+      - ${RIG_DIR}/mailread:/mailread:ro
+      - ${RIG_DIR}/mailread/store:/mailread/store # an oauth account's rotated refresh token
+      - ${RIG_DIR}/certs:/certs:ro
+      - ${RIG_DIR}/out:/out
+      - mailread-relay:/relay
+
+  mailread-sandbox:
+    build: ./smtp
+    image: secret-proxy-rig-smtp:alpine-3.25 # python3 and curl
+    network_mode: none
+    entrypoint:
+      - /opt/bin/secret-proxy
+      - bridge
+      - -listen
+      - 127.0.0.1:1143
+      - -socket
+      - /relay/imap.sock
+      - /opt/bin/secret-proxy
+      - bridge
+      - -listen
+      - 127.0.0.1:1110
+      - -socket
+      - /relay/pop3.sock
+    command: ["sh", "/rig/sandbox.sh"]
+    volumes:
+      - ./mail-read:/rig:ro
+      - ${RIG_DIR}/bin:/opt/bin:ro
+      - mailread-relay:/relay:ro
+
+volumes:
+  gpg-relay:
+  smtp-relay:
+  mailread-relay:

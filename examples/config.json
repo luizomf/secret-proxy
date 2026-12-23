@@ -1,0 +1,51 @@
+{
+  "listen": "127.0.0.1:3128",
+  "store": "keychain",
+  "extra_roots": ["~/ca/acme-root.pem"],
+  "secrets": [
+    {
+      "name": "TAVILY_API_KEY",
+      "placeholder": "tvly-dev-proxymanagedTAVILY00000000000000",
+      "hosts": ["api.tavily.com"],
+      "headers": ["Authorization"],
+      "check_url": "https://api.tavily.com/usage"
+    },
+    {
+      "name": "GH_TOKEN",
+      "placeholder": "ghp_proxymanagedGHTOKEN00000000000000000",
+      "hosts": ["api.github.com", "github.com"],
+      "headers": ["Authorization"],
+      "check_url": "https://api.github.com/user"
+    },
+    {
+      "name": "ACME_API_KEY",
+      "placeholder": "acme-proxymanaged-000000000000",
+      "hosts": ["api.acme.example", "*.api.acme.example:8443"],
+      "headers": ["X-Api-Key"]
+    }
+  ],
+  "profiles": [
+    {
+      "name": "installs",
+      "allow": [
+        "pypi.org", "files.pythonhosted.org", "download.pytorch.org", "download-r2.pytorch.org",
+        "registry.npmjs.org", "repo.yarnpkg.com", "nodejs.org",
+        "ghcr.io", "pkg-containers.githubusercontent.com",
+        "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com",
+        "cdn.playwright.dev", "playwright.download.prss.microsoft.com", "storage.googleapis.com"
+      ]
+    }
+  ],
+  "sandboxes": [
+    {
+      "name": "installs",
+      "profile": "installs"
+    },
+    {
+      "name": "site-bot",
+      "allow": ["registry.npmjs.org", "api.anthropic.com"],
+      "internal": ["api.acme.example"],
+      "secrets": ["GH_TOKEN"]
+    }
+  ]
+}

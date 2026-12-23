@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a vulnerability
+    url: https://github.com/luizomf/secret-proxy/security/advisories/new
+    about: A way to reach a real key, bypass a sandbox's policy or misuse the proxy's CA. Reported privately; please don't open a public issue (SECURITY.md).

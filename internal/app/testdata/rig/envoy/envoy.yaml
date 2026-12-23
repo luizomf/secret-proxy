@@ -1,0 +1,80 @@
+# Envoy's decompressor filter in front of Flask: it inflates request
+# bodies sent gzip, br or zstd (and leaves answers alone), so Flask
+# parses what a coded body says. The rig's codings rows send compressed
+# bodies through the proxy here.
+static_resources:
+  listeners:
+    - name: in
+      address: { socket_address: { address: 0.0.0.0, port_value: 8443 } }
+      filter_chains:
+        - transport_socket:
+            name: envoy.transport_sockets.tls
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+              common_tls_context:
+                alpn_protocols: ["h2", "http/1.1"]
+                tls_certificates:
+                  - certificate_chain: { filename: /certs/server.crt }
+                    private_key: { filename: /certs/server.key }
+          filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: in
+                codec_type: AUTO
+                route_config:
+                  virtual_hosts:
+                    - name: all
+                      domains: ["*"]
+                      routes:
+                        - match: { prefix: "/" }
+                          route: { cluster: flask }
+                http_filters:
+                  - name: inflate-gzip
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.decompressor.v3.Decompressor
+                      decompressor_library:
+                        name: gzip
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.compression.gzip.decompressor.v3.Gzip
+                      response_direction_config:
+                        common_config:
+                          enabled: { default_value: false, runtime_key: gzip_response }
+                  - name: inflate-br
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.decompressor.v3.Decompressor
+                      decompressor_library:
+                        name: br
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.compression.brotli.decompressor.v3.Brotli
+                      response_direction_config:
+                        common_config:
+                          enabled: { default_value: false, runtime_key: br_response }
+                  - name: inflate-zstd
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.decompressor.v3.Decompressor
+                      decompressor_library:
+                        name: zstd
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.compression.zstd.decompressor.v3.Zstd
+                      response_direction_config:
+                        common_config:
+                          enabled: { default_value: false, runtime_key: zstd_response }
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+  clusters:
+    - name: flask
+      type: STRICT_DNS
+      dns_lookup_family: V4_ONLY # Flask listens on IPv4 only
+      connect_timeout: 5s
+      load_assignment:
+        cluster_name: flask
+        endpoints:
+          - lb_endpoints:
+              - endpoint: { address: { socket_address: { address: flask, port_value: 8443 } } }
+      transport_socket:
+        name: envoy.transport_sockets.tls
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+          sni: flask.rig.proxytest.invalid

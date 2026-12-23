@@ -1,0 +1,15 @@
+server:
+  addr: ":5001"
+  certificate: "/certs/auth.crt"
+  key: "/certs/auth.key"
+token:
+  issuer: "Rig auth"
+  expiration: 300
+  certificate: "/certs/token.crt"
+  key: "/certs/token.key"
+users:
+  "bob":
+    password: "@HASH@"
+acl:
+  - match: {account: "bob"}
+    actions: ["*"]

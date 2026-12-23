@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- HTTP Digest (the proxy's digest binding): every path needs the rig
+     user, in the algorithm its context (contexts/) allows. -->
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.0">
+  <servlet>
+    <servlet-name>who</servlet-name>
+    <jsp-file>/who.jsp</jsp-file>
+  </servlet>
+  <servlet-mapping>
+    <servlet-name>who</servlet-name>
+    <url-pattern>/*</url-pattern>
+  </servlet-mapping>
+  <security-constraint>
+    <web-resource-collection>
+      <web-resource-name>all</web-resource-name>
+      <url-pattern>/*</url-pattern>
+    </web-resource-collection>
+    <auth-constraint><role-name>rig</role-name></auth-constraint>
+  </security-constraint>
+  <login-config>
+    <auth-method>DIGEST</auth-method>
+    <realm-name>rig-digest</realm-name>
+  </login-config>
+  <security-role><role-name>rig</role-name></security-role>
+</web-app>

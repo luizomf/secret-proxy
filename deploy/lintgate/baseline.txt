@@ -1,0 +1,4 @@
+# Lint debt from before the gate (deploy/lintgate): it only shrinks.
+internal/app/proxy.go	gocognit	cognitive complexity 320 of func `(*Proxy).bound` is high (> 30)
+internal/app/swap.go	gocognit	cognitive complexity 95 of func `plan` is high (> 30)
+internal/capture/capture_darwin.go	gocognit	cognitive complexity 89 of func `(*supervisor).runCatcher` is high (> 30)

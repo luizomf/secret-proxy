@@ -1,0 +1,42 @@
+name: Bug report
+description: Something doesn't work as the docs say.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use fake keys in everything below. Never paste a real one.
+        A security problem goes through **Report a vulnerability** instead (SECURITY.md).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The commands you ran, what you expected and what you got.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: secret-proxy doctor
+      description: Its output, and the relevant lines of `secret-proxy log -n 20` if a request failed. Neither prints a value, but both name secrets and hosts; redact any you'd rather not publish.
+      render: text
+  - type: textarea
+    id: config
+    attributes:
+      label: Config
+      description: The secret's entry from config.json, with a made-up placeholder, if it matters.
+      render: json
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: "`git rev-parse HEAD` in your checkout, or the release tag you downloaded."
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS
+      description: For example macOS 26.1 arm64, or Ubuntu 24.04 with systemd 255.
+    validations:
+      required: true

@@ -1,0 +1,55 @@
+# just check on Linux and macOS for every push to main and every pull request.
+# Actions are pinned by commit: a tag can be moved.
+#
+# Jobs run only while the repository is public: there GitHub's standard
+# runners are free; on a private one every minute bills.
+name: check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    if: ${{ !github.event.repository.private }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60  # a hung test fails here, not at GitHub's 6 h
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0, installs go.mod's toolchain line
+        with:
+          go-version-file: go.mod
+      # The end-to-end node cases need a fetch that honors HTTPS_PROXY (22.21+,
+      # 24+); with CI set, an older node fails them.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      # The rig fails when a test in it skips, and some need uv; the Ubuntu
+      # image has kubectl, curl and Docker already.
+      - name: Install just and uv
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then brew install --quiet just
+          else sudo apt-get update -qq && sudo apt-get install -qq just && pipx install uv
+          fi
+      # GitHub's macOS runners have no Docker. The Linux job runs the
+      # Linux-only tests natively and the rig in its own Docker, so the
+      # macOS job skips both knowingly.
+      - name: just check
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then export SKIP_RIG=1 SKIP_LINUX_TESTS=1; fi
+          just check

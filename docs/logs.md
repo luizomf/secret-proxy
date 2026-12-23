@@ -1,0 +1,132 @@
+# Logs
+
+Part of the [secret-proxy docs](README.md).
+
+On macOS: `~/Library/Logs/secret-proxy.log`. On Linux: `journalctl --user -u secret-proxy`.
+
+journald caps its own size. launchd never rotates a log file, so on
+macOS the LaunchAgent runs `serve -log FILE`: the proxy writes the file
+itself and rotates it at 10 MiB into `FILE.1` (one older file, so at
+most about 20 MiB). Its stdout and stderr follow the current file, so a
+crash's trace lands there too. Follow it with `tail -F` (capital F
+reopens it after a rotation). `secret-proxy list` reads each secret's
+last use from both files and the access logs.
+
+```json
+{"time":"…","level":"INFO","msg":"inject","secret":"ACME_API_KEY","host":"api.acme.example","method":"GET","path":"/v1/me","status":200}
+{"time":"…","level":"WARN","msg":"refuse","host":"api.acme.example","method":"GET","path":"/v1/x","reason":"ACME_API_KEY placeholder in the URL; it goes only in a header: to send it in the URL, name the query parameter in its \"query\" or the path template in its \"path\" in the config"}
+```
+
+**Access log:** one JSON line per request the proxy decrypted or
+forwarded over `http://`, per refusal, and two per tunnel (`"event":"open"`
+when it starts, so one cut short by a restart is on record, and
+`"event":"close"` with its bytes). The host's clients write
+`STATE/access.log` (`"sandbox":"host"`); each sandbox its own
+`STATE/access-NAME.log`, so a busy sandbox can't push other lines out.
+Each file (mode 600) becomes `.1` at 10 MiB, replacing the previous one;
+`access_log` (`max_mb`, `keep`) changes both, for all logs or one
+sandbox's, so one file can take up to `max_mb × (keep + 1)`. A smaller
+`keep` removes the older files past it at the next rotation; `keep` 0
+starts the file over. Binaries older than this setting refuse a config
+that has it: update the binary first.
+Every target host, in both modes, must be a host name or address literal
+of at most 253 bytes with no placeholder in it; anything else gets `400`
+before any policy and is logged as `(invalid)`. A file takes at most 100
+`blocked` or `failed` lines per 10 s, then one line saying how many it
+left out (a sandbox can still fill its own file with real traffic; never
+another's). The proxy's own per-request lines (`refuse`, `upstream
+error`, `unavailable`, `response body cut`, and `inject` per
+secret) are limited to 30 a minute per client (each sandbox, the host),
+then a count, so one client's flood never hides another's lines and a
+looping client grows the log by a bounded rate; SNIs there are names,
+`(invalid)`, or the secret's name in place of a placeholder. No header, body, path or query; methods are the
+known ones or `OTHER`;
+reasons are fixed text, never anything the client chose or an upstream's
+error message. The proxy's own log names paths, cut at 200 bytes and with
+any placeholder replaced by its secret's name.
+
+```json
+{"time":"…","sandbox":"site-bot","method":"GET","host":"api.github.com:443","verdict":"swapped","secrets":["GH_TOKEN"],"status":200,"up":0,"down":5120,"ms":212}
+{"time":"…","sandbox":"site-bot","method":"CONNECT","host":"wiki.home.arpa:443","verdict":"blocked","reason":"internal address off this machine (…)","status":502,"up":0,"down":0,"ms":0}
+```
+
+A [database](databases.md#databases) or [broker](brokers.md#message-brokers)
+relay's open and close lines also name the TLS version it agreed with
+the server (`"tls":"1.3"`), none for a plain session.
+
+Verdicts: `passthrough` (tunneled, or decrypted with nothing swapped),
+`swapped` (with the secret names), `blocked` (the proxy refused it, with
+why), `failed` (it tried and couldn't). A `check` or `doctor` request's line also
+has `"check"`, a random id the command sent in a `Secret-Proxy-Check`
+header: the proxy takes that header off before forwarding (a request it
+decrypts; check_url's host is bound, so it does) and writes the id, so the
+command reads its own request's line, never another client's. The id is
+the one thing a client chooses that reaches the log, as 32 hex digits or
+not at all. After a `2xx`, `check` asks once more without the key, to see
+check_url refuse it: that line also has `"check_keyless": true`, and its
+`401` is the expected answer, so a watcher looking for failures skips a
+passthrough `401` with `"check_keyless"`. Any client can send such an id,
+so a `blocked` or `failed` line counts whatever it carries. `log` marks
+check lines `(check)` or `(check, no key)`, and `-summary` counts the ones
+that went through apart. `secret-proxy log -verdict blocked
+-sandbox site-bot` shows the last ones (all files and their older ones
+merged in time order without `-sandbox`); `-since 6h` (or `90m`, `7d`)
+only the recent ones; `-json` the raw lines. Lines it can't read are
+counted on stderr, never skipped silently.
+
+- **`-f`** shows the last lines, then each new one as it comes, until
+  Ctrl+C: every file, sandboxes that start logging later included, across
+  rotations (polled twice a second, so a file that rotates twice between
+  two looks can skip lines). The verdict is colored on a terminal
+  (`NO_COLOR` turns it off); with `-json`, raw lines.
+- **`-summary`** (default `-since 24h`): per sandbox, requests by verdict,
+  the top 10 hosts by requests and by bytes, every refused or failed host
+  with its reason, count and last time, and how many refused lines the
+  rate limit left out. A tunnel counts once (its `open` line, so one cut
+  short still counts), with the bytes of its `close` line.
+- **`-hints`** (default `-since 24h`): each sandbox's refusals by host,
+  newest first, with `ADD TO`, the list and entry that would have let it
+  through, then those entries ready to paste, one line per sandbox and
+  list: `allow` for a host refused as not on the allowlist, `internal`
+  for one that resolved to an internal address, `raw` (always with its
+  port) for a tunnel that wasn't TLS. Each names exactly the host (or
+  address) and port, never a wildcard. A deny, an SNI problem, a
+  placeholder, an invalid host or a name a resolver may read as an
+  address (`16843009`, `0x7f000001`, `1.1`) gets `-`, and so does `raw`
+  on a port TLS usually runs on (443, 8443, 993, 995, 465, 636, 853 and
+  a CDN's 2053, 2083, 2087, 2096: raw there would let the sandbox front
+  any name on that address), and any entry toward this machine or its
+  link (localhost, a loopback, link-local or unspecified address, one
+  inside IPv6, the cloud metadata address `fd00:ec2::254`, an address of
+  this machine's own interfaces), whether the line names that address or
+  a name that resolved to it (logged as `internal address on this
+  machine or its link`: whoever runs that DNS picked the address; a
+  name logged so once in the window, on any port, gets no entry from
+  its other lines either). Other floor refusals are logged as `internal
+  address off this machine (…)`. Lines from before that split say
+  `internal address (…)` for both, so for those no `internal` entry
+  comes for a host that looks public by its name or address (any name
+  outside single labels, `.local`, `.lan`, `.home.arpa` and
+  `.internal`; a reserved range such as `198.18.0.0/15`): add such an
+  entry by hand, after checking where the name resolves. Such a row shows a reason that says no entry was
+  suggested, not the logged one. `internal` and `raw` lift a guard, and notes
+  before the paste lines say how: an `internal` entry lets the name
+  reach whatever address its DNS gives, loopback included, so list only
+  a name you control; a `raw` entry passes the connection unread, to any
+  name behind that address. It prints only; nothing is changed, so
+  default-deny stays a choice you make line by line, not something a
+  sandbox can talk its way out of by knocking on hosts.
+
+```text
+SANDBOX   LAST            COUNT  HOST                ADD TO                   REASON
+site-bot  12-11 20:09:55  3      pypi.org:443        allow pypi.org           not on the sandbox's allowlist
+site-bot  12-11 19:59:55  1      wiki.home.arpa:443  internal wiki.home.arpa  internal address off this machine (…)
+
+To let them through, review each and add it to the sandbox's list named (nothing was changed).
+An internal entry lets the name reach whatever address its DNS gives, loopback included: whoever runs that DNS picks it, so list only a name you control.
+  site-bot allow: "pypi.org"
+  site-bot internal: "wiki.home.arpa"
+```
+
+Summaries and hints are built from the access log alone, so they hold
+nothing it doesn't: no header, body, path, query or value.

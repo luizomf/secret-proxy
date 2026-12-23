@@ -1,0 +1,257 @@
+#!/bin/bash
+# mac-sign: this Mac's own code-signing identity for the keychain-acl store,
+# and the steps that use it. No Apple Developer ID involved.
+#
+#   mac-sign identity          mint the identity (once; keeps an existing one)
+#   mac-sign sign FILE ID      sign FILE with it, under the identifier ID
+#   mac-sign helper DEST       build, sign and install the Keychain helper at
+#                              DEST, unless one is there. The build is kept
+#                              in SIGNING_DIR and reinstalled from there, so
+#                              a deleted DEST comes back byte for byte.
+#                              FORCE=1 builds a new one, which can't read
+#                              the old one's items: move their values out
+#                              first (docs/install.md, "Rebuilding the
+#                              helper"). The build it replaces is kept as
+#                              secret-proxy-keychain.replaced-TIME
+#   mac-sign selftest HELPER   prove HELPER answers a signed caller and
+#                              refuses everyone else, on a throwaway item
+#                              (GUI session only: the Keychain is locked
+#                              over SSH). No dialog, unless DIALOG=1 adds
+#                              the `security -w` probe, which raises one
+#
+# The identity is a self-signed certificate in its own keychain file,
+# SIGNING_DIR/signing.keychain-db, unlocked with the random password in
+# SIGNING_DIR/password (mode 600). It never leaves this Mac and is worth
+# nothing elsewhere; whoever can read that folder can sign a program the
+# helper will answer. Passwords reach `security` on stdin, never in argv.
+set -euo pipefail
+umask 077
+
+dir="${SECRET_PROXY_SIGNING_DIR:-$HOME/Library/Application Support/secret-proxy/signing}"
+kc="$dir/signing.keychain-db"
+pwf="$dir/password"
+here="$(cd "$(dirname "$0")" && pwd)"
+proxy_id="local.secret-proxy"            # the helper answers only this identifier
+helper_id="local.secret-proxy.keychain"
+
+die() { echo "mac-sign: $*" >&2; exit 1; }
+[ "$(uname)" = Darwin ] || die "macOS only"
+
+# sec runs `security` commands given on stdin; its output could echo a
+# line with the password on a parse error, so it is dropped.
+sec() { /usr/bin/security -i >/dev/null 2>&1; }
+
+# Both files, and the password file not empty (an interrupted mint).
+have_identity() { [ -f "$kc" ] && [ -s "$pwf" ]; }
+
+# unlock must be certain: codesign against a locked keychain raises a
+# password dialog on the screen. `security -i` exits 0 even when a command
+# fails, so read its stderr (kept in a variable, never shown: on a parse
+# error it could echo the line with the password).
+unlock() {
+  have_identity || die "no signing identity yet; run: just sign-identity"
+  local err
+  err="$(printf 'unlock-keychain -p "%s" "%s"\n' "$(cat "$pwf")" "$kc" | /usr/bin/security -i 2>&1 >/dev/null)" || err="failed"
+  [ -z "$err" ] || die "could not unlock $kc with $pwf (wrong password file?); nothing signed, no dialog raised"
+}
+
+identity_sha() {
+  /usr/bin/security find-identity -p codesigning "$kc" | awk '$1 == "1)" { print $2; exit }'
+}
+
+cmd_identity() {
+  if have_identity; then
+    echo "signing identity already there: $kc"
+    return
+  fi
+  [ ! -e "$kc" ] || die "$kc exists without its password file; move it away first"
+  mkdir -p "$dir" && chmod 700 "$dir"
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  /usr/bin/openssl rand -hex 24 > "$pwf"
+  cat > "$tmp/cert.cnf" <<CNF
+[req]
+distinguished_name = dn
+x509_extensions = ext
+prompt = no
+[dn]
+CN = secret-proxy local signing ($(hostname -s))
+[ext]
+basicConstraints = critical,CA:false
+keyUsage = critical,digitalSignature
+extendedKeyUsage = critical,codeSigning
+CNF
+  /usr/bin/openssl req -x509 -newkey rsa:3072 -nodes -days 10950 -config "$tmp/cert.cnf" \
+    -keyout "$tmp/key.pem" -out "$tmp/cert.pem" 2>/dev/null
+  /usr/bin/openssl pkcs12 -export -inkey "$tmp/key.pem" -in "$tmp/cert.pem" \
+    -out "$tmp/id.p12" -passout "file:$pwf"
+  pw="$(cat "$pwf")"
+  {
+    printf 'create-keychain -p "%s" "%s"\n' "$pw" "$kc"
+    printf 'set-keychain-settings "%s"\n' "$kc" # no automatic lock
+    printf 'unlock-keychain -p "%s" "%s"\n' "$pw" "$kc"
+    printf 'import "%s" -k "%s" -f pkcs12 -P "%s" -T /usr/bin/codesign\n' "$tmp/id.p12" "$kc" "$pw"
+    printf 'set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "%s" "%s"\n' "$pw" "$kc"
+  } | sec || true # whatever it says, the check is the identity below
+  rm -P "$tmp/key.pem" "$tmp/id.p12" 2>/dev/null || rm -f "$tmp/key.pem" "$tmp/id.p12"
+  [ -n "$(identity_sha)" ] || { rm -f "$kc" "$pwf"; die "the new keychain holds no signing identity; nothing kept"; }
+  echo "minted this Mac's signing identity: $kc"
+}
+
+cmd_sign() {
+  [ $# -eq 2 ] || die "usage: mac-sign sign FILE IDENTIFIER"
+  unlock
+  local out
+  out="$(/usr/bin/codesign --force --keychain "$kc" -s "$(identity_sha)" -i "$2" --timestamp=none "$1" 2>&1)" ||
+    die "codesign failed for $1: $out"
+  /usr/bin/codesign --verify "$1" || die "$1 does not verify after signing"
+}
+
+cmd_helper() {
+  [ $# -eq 1 ] || die "usage: mac-sign helper DEST"
+  dest="$1"
+  kept="$dir/secret-proxy-keychain" # the exact build the Keychain items trust
+  if [ -e "$dest" ] && [ "${FORCE:-}" != 1 ]; then
+    echo "helper already installed, left alone: $dest"
+    return
+  fi
+  if [ -e "$kept" ] && [ "${FORCE:-}" != 1 ]; then
+    # The installed copy went missing: put the same bytes back. A rebuild
+    # could differ by one byte, and the items would stop answering it.
+    echo "reinstalling the kept helper build"
+  else
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    /usr/bin/clang -O2 -Wall -Wno-deprecated-declarations -o "$tmp/secret-proxy-keychain" \
+      "$here/secret-proxy-keychain.c" -framework Security -framework CoreFoundation
+    cmd_sign "$tmp/secret-proxy-keychain" "$helper_id"
+    cp "$tmp/secret-proxy-keychain" "$kept.new" || die "cannot write $kept"
+    chmod 700 "$kept.new" || die "cannot write $kept"
+    if [ -e "$kept" ]; then
+      # Only the replaced build reads the items it wrote: keep it, so a
+      # rebuild run too early loses no value (put it back to read them).
+      prev="$kept.replaced-$(date +%Y%m%d-%H%M%S)"
+      [ ! -e "$prev" ] || prev="$prev-$$"
+      cp -p "$kept" "$prev" || die "cannot keep the replaced build as $prev; nothing replaced"
+      echo "the replaced build is kept as $prev"
+    fi
+    mv "$kept.new" "$kept" || die "cannot write $kept"
+  fi
+  mkdir -p "$(dirname "$dest")"
+  # A new file, then rename: a running proxy's next call gets a whole helper.
+  cp "$kept" "$dest.new" || die "cannot write $dest"
+  chmod 755 "$dest.new" || die "cannot write $dest"
+  mv "$dest.new" "$dest" || die "cannot write $dest"
+  echo "installed $dest"
+}
+
+cmd_selftest() {
+  [ $# -eq 1 ] || die "usage: mac-sign selftest HELPER"
+  helper="$1"
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  # A stand-in caller that runs the helper as its child.
+  cat > "$tmp/caller.c" <<'C'
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char **environ;
+int main(int c, char **v) {
+  pid_t p; int st;
+  if (c < 2 || posix_spawn(&p, v[1], 0, 0, v + 1, environ)) return 99;
+  waitpid(p, &st, 0);
+  return WEXITSTATUS(st);
+}
+C
+  /usr/bin/clang -o "$tmp/signed" "$tmp/caller.c"
+  cp "$tmp/signed" "$tmp/adhoc"
+  cp "$tmp/signed" "$tmp/wrong-id"
+  cmd_sign "$tmp/signed" "$proxy_id"
+  cmd_sign "$tmp/wrong-id" "local.something-else"
+  item="selftest-$$"
+  value="not-a-secret-$$"
+  ok() { echo "  ok    $*"; }
+  # The item may belong to HELPER, to the other build below, or to
+  # security: each owner may delete it, and the others may be refused.
+  drop_item() {
+    "$tmp/signed" "$helper" del "$item" >/dev/null 2>&1 ||
+      { [ -x "$tmp/other-build" ] && "$tmp/signed" "$tmp/other-build" del "$item" >/dev/null 2>&1; } ||
+      /usr/bin/security delete-generic-password -a "${USER:-$(id -un)}" -s "secret-proxy:$item" >/dev/null 2>&1 || true
+  }
+  bad() { echo "  FAIL  $*"; drop_item; exit 1; }
+  trap 'drop_item; rm -rf "$tmp"' EXIT
+
+  printf '%s' "$value" | "$tmp/signed" "$helper" set "$item" 2>"$tmp/err" ||
+    bad "the signed caller could not store an item: $(cat "$tmp/err")"
+  if [ "$("$tmp/signed" "$helper" get "$item" 2>/dev/null)" = "$value" ]; then ok "signed caller: set and get"
+  else bad "the signed caller did not get its value back"; fi
+  printf '%s' "$value-2" | "$tmp/signed" "$helper" set "$item" 2>/dev/null || bad "the signed caller could not replace its item"
+  if [ "$("$tmp/signed" "$helper" get "$item" 2>/dev/null)" = "$value-2" ]; then ok "signed caller: replace in place"
+  else bad "the replaced value did not come back"; fi
+  # An item some other program made under the same name (here: security
+  # itself, whose items `security -w` prints) is never used, replaced or
+  # deleted: the Keychain refuses its read just as it refuses every read
+  # outside the GUI session, where deleting would lose the value. set
+  # refuses, names the command that removes it, and the item stays.
+  acct="${USER:-$(id -un)}"
+  drop_item
+  /usr/bin/security add-generic-password -a "$acct" -s "secret-proxy:$item" -w "not-a-secret-foreign" >/dev/null 2>&1 ||
+    bad "could not create the foreign throwaway item"
+  if printf '%s' "$value-3" | "$tmp/signed" "$helper" set "$item" 2>"$tmp/err"; then
+    bad "set took over another program's item"
+  fi
+  grep -q "delete-generic-password" "$tmp/err" || bad "set over another program's item failed without saying how to fix it: $(cat "$tmp/err")"
+  # Attributes only (no -w): no dialog, no value.
+  /usr/bin/security find-generic-password -a "$acct" -s "secret-proxy:$item" >/dev/null 2>&1 ||
+    bad "set refused, but another program's item is gone"
+  ok "another program's item: refused and left in place, with the command that removes it"
+  /usr/bin/security delete-generic-password -a "$acct" -s "secret-proxy:$item" >/dev/null 2>&1 || true
+  # An item of another build of this helper (-O0: another code hash, so
+  # the Keychain refuses HELPER its read, as after a rebuild, and as it
+  # refuses every read outside the GUI session): set must leave it and its
+  # value.
+  /usr/bin/clang -O0 -Wall -Wno-deprecated-declarations -o "$tmp/other-build" \
+    "$here/secret-proxy-keychain.c" -framework Security -framework CoreFoundation
+  cmd_sign "$tmp/other-build" "$helper_id"
+  cmp -s "$tmp/other-build" "$helper" && bad "the other build came out identical to HELPER"
+  printf '%s' "$value-4" | "$tmp/signed" "$tmp/other-build" set "$item" 2>"$tmp/err" ||
+    bad "another build could not store its item: $(cat "$tmp/err")"
+  if printf '%s' "$value-5" | "$tmp/signed" "$helper" set "$item" 2>/dev/null; then
+    bad "set took over another build's item"
+  fi
+  [ "$("$tmp/signed" "$tmp/other-build" get "$item" 2>/dev/null)" = "$value-4" ] ||
+    bad "set refused, but another build's item lost its value"
+  "$tmp/signed" "$tmp/other-build" del "$item" 2>/dev/null || bad "could not delete another build's item"
+  ok "another build's item: refused and left with its value"
+  printf '%s' "$value-2" | "$tmp/signed" "$helper" set "$item" 2>/dev/null || bad "could not store the item again"
+  for other in adhoc wrong-id; do
+    out="$("$tmp/$other" "$helper" get "$item" 2>/dev/null || true)"
+    if [ -z "$out" ]; then ok "$other caller: refused"; else bad "the helper answered a $other caller"; fi
+  done
+  out="$("$helper" get "$item" 2>/dev/null || true)"
+  if [ -z "$out" ]; then ok "a shell: refused"; else bad "the helper answered a shell"; fi
+  # /usr/bin/security must not print it either. It raises a password dialog
+  # on the screen and waits, so this probe is opt-in (DIALOG=1), gets 3
+  # seconds and is taken down. Don't run it on a screen someone is using.
+  if [ "${DIALOG:-}" = 1 ]; then
+    /usr/bin/security find-generic-password -a "${USER:-$(id -un)}" -s "secret-proxy:$item" -w >"$tmp/sec" 2>/dev/null &
+    pid=$!
+    sleep 3
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    if [ ! -s "$tmp/sec" ]; then ok "security find-generic-password -w: no value (it asks for the password instead)"
+    else bad "/usr/bin/security printed the item"; fi
+  fi
+  if "$tmp/signed" "$helper" del "$item" 2>/dev/null; then ok "deleted the throwaway item"
+  else bad "could not delete the throwaway item"; fi
+  "$tmp/signed" "$helper" has "$item" >/dev/null 2>&1 && bad "the throwaway item is still there"
+  echo "keychain helper selftest passed"
+}
+
+case "${1:-}" in
+identity) shift; cmd_identity "$@" ;;
+sign) shift; cmd_sign "$@" ;;
+helper) shift; cmd_helper "$@" ;;
+selftest) shift; cmd_selftest "$@" ;;
+*) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

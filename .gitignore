@@ -1,0 +1,5 @@
+dist/
+.scratch/
+/secret-proxy
+__pycache__/
+.leak-denylist

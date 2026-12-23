@@ -1,0 +1,21 @@
+name: Feature request
+description: A client, an API or a way of sending a key the proxy doesn't handle yet.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use fake keys in everything below. Never paste a real one.
+        A security problem goes through **Report a vulnerability** instead (SECURITY.md).
+  - type: textarea
+    id: need
+    attributes:
+      label: What you're trying to do
+      description: The tool or API, how it sends the key (header, query, body, a signature...) and what fails today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you'd like
+      description: Optional. How it could work, and anything you've ruled out.

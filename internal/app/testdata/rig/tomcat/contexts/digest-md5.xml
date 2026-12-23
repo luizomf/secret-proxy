@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- /digest-md5: the digest webapp, answering MD5 only. -->
+<Context docBase="/rig/digest">
+  <Valve className="org.apache.catalina.authenticator.DigestAuthenticator" algorithms="MD5"/>
+  <Realm className="org.apache.catalina.realm.MemoryRealm" pathname="/rig/digest/users.xml"/>
+</Context>

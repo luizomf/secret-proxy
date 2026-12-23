@@ -1,0 +1,30 @@
+{
+  "realm": "rig",
+  "enabled": true,
+  "sslRequired": "external",
+  "revokeRefreshToken": true,
+  "refreshTokenMaxReuse": 0,
+  "accessTokenLifespan": 60,
+  "clients": [
+    {
+      "clientId": "agent-app",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "rig-client-secret-5f2c9a7e1b",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": true
+    }
+  ],
+  "users": [
+    {
+      "username": "alice",
+      "enabled": true,
+      "email": "alice@rig.test",
+      "emailVerified": true,
+      "firstName": "Alice",
+      "lastName": "Rig",
+      "credentials": [{"type": "password", "value": "alice-rig-pass", "temporary": false}]
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- /digest-sha256: the digest webapp, answering SHA-256 only. -->
+<Context docBase="/rig/digest">
+  <Valve className="org.apache.catalina.authenticator.DigestAuthenticator" algorithms="SHA-256"/>
+  <Realm className="org.apache.catalina.realm.MemoryRealm" pathname="/rig/digest/users.xml"/>
+</Context>

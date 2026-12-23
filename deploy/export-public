@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# export-public DIR [REF]: the tracked files of REF (default origin/main) as
+# one first commit in a new repo at DIR, with no remote, after leak-scan
+# passes on the files and on the commit's author with the private list
+# required, and on the open issues and PRs (read through gh, logged in:
+# the ones someone may carry over by hand). The private repo's history,
+# pull request refs and issues stay behind; pushing DIR to a new public
+# repo is the owner's step. Run it from the checkout to export; paths
+# print with $HOME as ~.
+set -euo pipefail
+
+die() { echo "export-public: $*" >&2; exit 1; }
+# show PATH: the path with $HOME as ~, quoted for a shell.
+show() {
+  case $1 in
+    "$HOME"/*) printf '%s/%q' '~' "${1#"$HOME"/}" ;; # ~ on purpose: printed, not expanded
+    *) printf '%q' "$1" ;;
+  esac
+}
+
+test $# -ge 1 && test $# -le 2 || die "usage: just export-public DIR [REF] (DIR: a new directory; REF: default origin/main)"
+dir=$1
+ref=${2:-origin/main}
+src=$(git rev-parse --show-toplevel) || die "run it inside the checkout to export"
+here=$(cd "$(dirname "$0")/.." && pwd) # this script's module, which has deploy/leak-scan
+
+if test -e "$dir" && test -n "$(ls -A "$dir" 2>/dev/null)"; then
+  die "$(show "$dir") already exists and isn't empty: give a new directory (it becomes the new repo)"
+fi
+commit=$(git -C "$src" rev-parse -q --verify "$ref^{commit}") ||
+  die "no commit $ref here: git fetch origin, or name a branch or commit as REF"
+name=$(git -C "$src" config user.name) && email=$(git -C "$src" config user.email) ||
+  die "git has no user.name/user.email, so the commit would have no author: git config --global user.name NAME; git config --global user.email EMAIL"
+
+# The list is read from the source checkout (LEAK_DENYLIST, made absolute
+# here, or .leak-denylist beside the main checkout's .git); DIR has neither.
+if test -n "${LEAK_DENYLIST:-}"; then
+  d=$(cd "$(dirname "$LEAK_DENYLIST")" 2>/dev/null && pwd) ||
+    die "LEAK_DENYLIST names a file in a directory that doesn't exist: point it at the list"
+  list=$d/$(basename "$LEAK_DENYLIST")
+else
+  list=$(dirname "$(git -C "$src" rev-parse --path-format=absolute --git-common-dir)")/.leak-denylist
+fi
+test -f "$list" || die "no private name list at $(show "$list"), so the export can't be checked for private names: put it there or set LEAK_DENYLIST=FILE"
+export LEAK_DENYLIST=$list
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+(cd "$here" && go build -o "$tmp/leak-scan" ./deploy/leak-scan) ||
+  die "couldn't build deploy/leak-scan (the go error is above): fix the build, then run this again"
+# scan FLAGS...: run leak-scan; 1 means private names, anything else a failure to check.
+scan() {
+  local s=0
+  "$tmp/leak-scan" -require "$@" || s=$?
+  return "$s"
+}
+
+s=0; printf '%s\n%s\n' "$name" "$email" | scan -stdin || s=$?
+case $s in
+  0) ;;
+  1) die "your git user.name or user.email matches the private list, and the commit would publish it: set a public identity (GitHub's noreply address: git config user.email ID+USER@users.noreply.github.com), then run this again" ;;
+  *) die "leak-scan couldn't check the commit author (its message is above): fix that, then run this again" ;;
+esac
+
+# What the new repo may take over by hand: the open issues and PRs, which
+# stay behind with the rest.
+s=0; (cd "$src" && scan -github) || s=$?
+case $s in
+  0) ;;
+  1) die "open issues or PRs name something private (above): edit them (just gh-post issue|pr edit N), then run this again" ;;
+  *) die "leak-scan couldn't read the open issues and PRs through gh (its message is above): fix that (gh auth status), then run this again" ;;
+esac
+
+mkdir -p -- "$dir"
+dir=$(cd "$dir" && pwd)
+git -C "$src" archive --format=tar "$commit" | tar -x -C "$dir"
+git -C "$dir" init -q -b main
+git -C "$dir" add -A
+s=0; scan -dir "$dir" || s=$?
+case $s in
+  0) ;;
+  1) die "$(show "$dir") holds the files but no commit: fix those lines on $ref, then trash $(show "$dir") and run this again" ;;
+  *) die "leak-scan couldn't check $(show "$dir") (its message is above): fix that, then trash $(show "$dir") and run this again" ;;
+esac
+git -C "$dir" -c user.name="$name" -c user.email="$email" commit -q -m "secret-proxy: first public release"
+
+# The commit as made: GIT_AUTHOR_* and GIT_COMMITTER_* override git config,
+# so its identity is checked here, with everything else it holds.
+s=0; scan -history -dir "$dir" || s=$?
+if test "$s" != 0; then
+  rm -rf -- "$dir/.git" # the repo this run made, nothing else
+  case $s in
+    1) die "the new commit names something private (above; an identity line means GIT_AUTHOR_* or GIT_COMMITTER_* in your environment): its .git is removed; fix that, trash $(show "$dir"), run this again" ;;
+    *) die "leak-scan couldn't check the new commit (above): its .git is removed; fix that, trash $(show "$dir"), run this again" ;;
+  esac
+fi
+
+want=$(git -C "$src" rev-parse "$commit^{tree}")
+got=$(git -C "$dir" rev-parse "HEAD^{tree}")
+test "$got" = "$want" ||
+  die "$(show "$dir")'s tree ($got) isn't $ref's ($want): git archive changed something (export-ignore or export-subst in .gitattributes?); trash $(show "$dir"), fix that, run this again"
+
+echo "export-public: $(show "$dir") has one commit with the tree of $ref ($(git -C "$src" log -1 --format=%h "$commit"))"
+echo "export-public: author from git config (checked against the list; another address: set user.email, trash the directory, run again)"
+echo "export-public: no remote set. To publish (the owner's step): gh repo create OWNER/NAME --public --source $(show "$dir") --push"
