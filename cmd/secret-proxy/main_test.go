@@ -84,3 +84,32 @@ func helpOnly(t *testing.T, self, name, h string) {
 		t.Errorf("%s %s wrote into HOME: %v", name, h, left)
 	}
 }
+
+// A word from another tool names the command that does it here; anything
+// else, which may be a key, is refused without being repeated.
+func TestUnknownCommand(t *testing.T) {
+	t.Parallel()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for word, want := range map[string]string{"status": "secret-proxy doctor", "ls": "secret-proxy list", "sk-typed-here": "secret-proxy help"} {
+		t.Run(word, func(t *testing.T) {
+			t.Parallel()
+			cmd := exec.CommandContext(t.Context(), self, "-state", t.TempDir(), word)
+			cmd.Env = []string{runMainEnv + "=1", "PATH=/usr/bin:/bin", "HOME=" + t.TempDir()}
+			out, err := cmd.CombinedOutput()
+			if ee := (*exec.ExitError)(nil); !errors.As(err, &ee) || ee.ExitCode() != 2 {
+				t.Errorf("want exit 2, got %v", err)
+			}
+			if !strings.Contains(string(out), want) || strings.Contains(string(out), word+" ") || strings.Contains(string(out), "sk-typed") {
+				t.Errorf("want %q and never the typed word, got:\n%s", want, out)
+			}
+		})
+	}
+	for word, command := range otherWords {
+		if _, ok := commands[command]; !ok {
+			t.Errorf("%s points at %s, which isn't a command", word, command)
+		}
+	}
+}

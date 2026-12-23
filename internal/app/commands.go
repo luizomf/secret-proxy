@@ -559,7 +559,7 @@ func nameArg(cmd, usage string, args []string, out io.Writer) (string, error) {
 	case err != nil:
 		return "", cli.UsageError{Cmd: cmd, Msg: cmd + ": " + err.Error()}
 	case len(pos) != 1 || pos[0] == "":
-		return "", cli.UsageError{Cmd: cmd, Msg: cmd + " takes exactly one NAME (a value is never an argument)"}
+		return "", cli.UsageError{Cmd: cmd, Msg: cmd + " takes exactly one NAME (secret-proxy list shows them; a value is never an argument)"}
 	}
 	return pos[0], nil
 }
