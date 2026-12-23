@@ -253,7 +253,10 @@ func (r *dockerRig) up(service string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute) // a first run pulls and builds
 	defer cancel()
-	if _, err := r.docker(ctx, "up", "-d", "--build", "--quiet-pull", service); err != nil {
+	// --no-recreate: a service another one depends on (flask, for envoy) is
+	// built again here, and an image store that gives each build a new ID
+	// has some versions of compose (5.1.3) start it over, on a new port.
+	if _, err := r.docker(ctx, "up", "-d", "--build", "--no-recreate", "--quiet-pull", service); err != nil {
 		return err
 	}
 	out, err := r.docker(ctx, "port", service, "8443")
