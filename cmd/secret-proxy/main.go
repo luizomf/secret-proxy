@@ -138,7 +138,11 @@ func main() {
 	run, ok := commands[cmd]
 	if !ok {
 		// Not echoed: it may be a key typed where the command goes.
-		fmt.Fprintln(os.Stderr, "secret-proxy: unknown command\n  (the commands: secret-proxy help)")
+		if meant, ok := otherWords[cmd]; ok {
+			fmt.Fprintf(os.Stderr, "secret-proxy: unknown command; did you mean: secret-proxy %s\n", meant)
+		} else {
+			fmt.Fprintln(os.Stderr, "secret-proxy: unknown command\n  (the commands: secret-proxy help)")
+		}
 		os.Exit(2)
 	}
 	err := run(globals{*state, *cfgPath}, rest)
@@ -156,6 +160,18 @@ func main() {
 
 // globals are the global flags, as absolute paths.
 type globals struct{ state, cfgPath string }
+
+// otherWords are the words other tools use, each with the command that
+// does it here. Only these fixed names are ever printed.
+var otherWords = map[string]string{
+	"status": "doctor",
+	"verify": "check",
+	"test":   "check",
+	"ls":     "list",
+	"rm":     "remove",
+	"delete": "remove",
+	"logs":   "log",
+}
 
 // commands maps each command to the package that runs it. Every one
 // answers -h and --help with its usage before doing anything
