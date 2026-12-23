@@ -542,6 +542,34 @@ func TestPushedRebasedBranch(t *testing.T) {
 	}
 }
 
+// Taking out a name that is already published must not be refused, nor an
+// edit beside one; adding it back is.
+func TestPushedRemovalOfPublishedName(t *testing.T) {
+	w := newWorld(t)
+	w.commit(map[string]string{"a.txt": "zorblax\nb\nc\nzorblax\ne\n"}, "published before the guard")
+	up := filepath.Join(w.home, "up.git")
+	w.git(w.home, "clone", "-q", "--bare", w.repo, up)
+	w.git(w.repo, "remote", "add", "origin", up)
+	w.git(w.repo, "fetch", "-q", "origin")
+	old := strings.TrimSpace(w.git(w.repo, "rev-parse", "HEAD"))
+	pushed := func() (string, int) {
+		t.Helper()
+		line := "refs/heads/main " + strings.TrimSpace(w.git(w.repo, "rev-parse", "HEAD")) + " refs/heads/main " + old + "\n"
+		cmd := exec.Command(bin, "-pushed")
+		cmd.Dir, cmd.Env, cmd.Stdin = w.repo, w.env, strings.NewReader(line)
+		out, _ := cmd.CombinedOutput()
+		return string(out), cmd.ProcessState.ExitCode()
+	}
+	w.commit(map[string]string{"a.txt": "fine\nb\nc\nzorblax\nedited\n"}, "one name out, one beside the edit")
+	out, code := pushed()
+	want(t, out, code, 0)
+	w.commit(map[string]string{"a.txt": "fine\nb\nc\nzorblax\nand zorblax\n"}, "a name back in")
+	out, code = pushed()
+	if code != 1 || !strings.Contains(out, "diff:") {
+		t.Errorf("a listed name added again: exit %d\n%s", code, out)
+	}
+}
+
 // The last guard: a line that would still name something (here git's own
 // error, quoting a path) is withheld rather than printed.
 func TestOutputLineNamingSomethingIsWithheld(t *testing.T) {

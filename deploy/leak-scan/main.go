@@ -497,7 +497,28 @@ func (s *scanner) history() error {
 	return nil
 }
 
-// diffs scans each commit's diff in revs, a merge's against its first parent.
+// added blanks what a commit's diff only shows: the lines it removes and the
+// ones around the change. The commit that added them is scanned itself, or is
+// published already, and then a push that takes the name out must go through.
+// The lines stay, empty, so a hit's number is still the diff's.
+func added(diff []byte) []byte {
+	lines := bytes.Split(diff, []byte("\n"))
+	hunk := false
+	for i, l := range lines {
+		switch {
+		case bytes.HasPrefix(l, []byte("diff ")):
+			hunk = false
+		case bytes.HasPrefix(l, []byte("@@ ")): // ends with a line of context
+			hunk = true
+			lines[i] = nil
+		case hunk && !bytes.HasPrefix(l, []byte("+")):
+			lines[i] = nil
+		}
+	}
+	return bytes.Join(lines, []byte("\n"))
+}
+
+// diffs scans what each commit in revs adds, a merge against its first parent.
 func (s *scanner) diffs(revs ...string) error {
 	args := append([]string{"log", "-p", "--diff-merges=first-parent", "--format=%x00%h", "--no-color"}, revs...)
 	out, err := s.output(args...)
@@ -506,7 +527,7 @@ func (s *scanner) diffs(revs ...string) error {
 	}
 	for c := range bytes.SplitSeq(out, []byte{0}) {
 		if h, diff, ok := bytes.Cut(c, []byte("\n")); ok {
-			s.scan("commit "+string(h)+" diff", diff)
+			s.scan("commit "+string(h)+" diff", added(diff))
 		}
 	}
 	return nil
