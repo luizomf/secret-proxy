@@ -43,6 +43,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"crypto/rand"
 	"errors"
 	"flag"
 	"fmt"
@@ -511,8 +512,10 @@ func added(diff []byte) []byte {
 		case bytes.HasPrefix(l, []byte("@@ ")): // ends with a line of context
 			hunk = true
 			lines[i] = nil
-		case hunk && !bytes.HasPrefix(l, []byte("+")):
+		case hunk && (len(l) == 0 || strings.IndexByte(" -\\", l[0]) >= 0):
 			lines[i] = nil
+		case hunk && l[0] != '+':
+			hunk = false // no diff line starts so: whatever it is gets read
 		}
 	}
 	return bytes.Join(lines, []byte("\n"))
@@ -520,12 +523,19 @@ func added(diff []byte) []byte {
 
 // diffs scans what each commit in revs adds, a merge against its first parent.
 func (s *scanner) diffs(revs ...string) error {
-	args := append([]string{"log", "-p", "--diff-merges=first-parent", "--format=%x00%h", "--no-color"}, revs...)
+	// Every added line has to be in its commit's diff, whatever the config
+	// says: added relies on it. The mark parts commits, since with --text a
+	// file's NUL can be in there too.
+	mark := "\x00" + rand.Text()
+	args := append([]string{
+		"log", "-p", "--diff-merges=first-parent", "--format=%x00" + mark[1:] + "%h", "--no-color",
+		"--root", "--text", "--no-ext-diff", "--no-textconv", "--submodule=short", "--ignore-submodules=none",
+	}, revs...)
 	out, err := s.output(args...)
 	if err != nil {
 		return err
 	}
-	for c := range bytes.SplitSeq(out, []byte{0}) {
+	for c := range bytes.SplitSeq(out, []byte(mark)) {
 		if h, diff, ok := bytes.Cut(c, []byte("\n")); ok {
 			s.scan("commit "+string(h)+" diff", added(diff))
 		}
@@ -555,7 +565,8 @@ func (s *scanner) pushed(in io.Reader) error {
 			continue // a deletion publishes nothing
 		}
 		// What no remote has yet: a rebased branch's force-push brings
-		// main's commits along, and those are published already.
+		// main's commits along, and those are published already. Any remote
+		// counts, so a private one beside the public one hides what it has.
 		revs := []string{f[1], "--not", "--remotes"}
 		if strings.Trim(f[3], "0") != "" && s.git("cat-file", "-e", f[3]+"^{commit}") == nil {
 			revs = append(revs, f[3])

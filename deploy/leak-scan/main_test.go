@@ -570,6 +570,48 @@ func TestPushedRemovalOfPublishedName(t *testing.T) {
 	}
 }
 
+// A removed or context line is skipped because the commit that added it is
+// read: so that commit's diff must show it whatever the file or config.
+func TestPushedAddedLineAlwaysRead(t *testing.T) {
+	first := func(w *world) (string, int) {
+		line := "refs/heads/main " + strings.TrimSpace(w.git(w.repo, "rev-parse", "HEAD")) + " refs/heads/main " + strings.Repeat("0", 40) + "\n"
+		cmd := exec.Command(bin, "-pushed")
+		cmd.Dir, cmd.Env, cmd.Stdin = w.repo, w.env, strings.NewReader(line)
+		out, _ := cmd.CombinedOutput()
+		return string(out), cmd.ProcessState.ExitCode()
+	}
+	t.Run("in a file that was binary", func(t *testing.T) {
+		w := newWorld(t)
+		w.commit(map[string]string{"a": "x\x00y\nzorblax\nc\n"}, "binary")
+		w.commit(map[string]string{"a": "xy\nzorblax\nc\n"}, "text now")
+		if out, code := first(w); code != 1 {
+			t.Errorf("exit %d\n%s", code, out)
+		}
+	})
+	t.Run("in a root commit log.showRoot hides", func(t *testing.T) {
+		w := newWorld(t)
+		w.git(w.repo, "config", "log.showRoot", "false")
+		w.commit(map[string]string{"a": "zorblax\nb\n"}, "root")
+		w.commit(map[string]string{"a": "zorblax\nc\n"}, "beside it")
+		if out, code := first(w); code != 1 {
+			t.Errorf("exit %d\n%s", code, out)
+		}
+	})
+	t.Run("a submodule's path after a hunk", func(t *testing.T) {
+		w := newWorld(t)
+		w.git(w.repo, "config", "diff.submodule", "log")
+		w.commit(map[string]string{"a": "b\n"}, "root")
+		head := strings.TrimSpace(w.git(w.repo, "rev-parse", "HEAD"))
+		write(t, filepath.Join(w.repo, "a"), "c\n")
+		w.git(w.repo, "add", "a")
+		w.git(w.repo, "update-index", "--add", "--cacheinfo", "160000,"+head+",zorblax")
+		w.git(w.repo, "commit", "-q", "-m", "both")
+		if out, code := first(w); code != 1 {
+			t.Errorf("exit %d\n%s", code, out)
+		}
+	})
+}
+
 // The last guard: a line that would still name something (here git's own
 // error, quoting a path) is withheld rather than printed.
 func TestOutputLineNamingSomethingIsWithheld(t *testing.T) {
