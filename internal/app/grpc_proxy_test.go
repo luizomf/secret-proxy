@@ -285,8 +285,8 @@ func grpcSwapRefusedAndNoted(t *testing.T, h2 bool) { //nolint:thelper // a subt
 // message the proxy refuses after that never lets the call end with the
 // server's OK: the status waits until the request can't be refused any
 // more, and the refusal takes its place. The client sends its message
-// slowly, so the server's OK reaches the proxy first. Over an HTTP/2
-// upstream and an HTTP/1.1 one.
+// slowly, and the server's OK reaches the proxy in the middle of it.
+// Over an HTTP/2 upstream and an HTTP/1.1 one.
 func TestGRPCWebEarlyStatusRefused(t *testing.T) {
 	for _, h2 := range []bool{true, false} {
 		for _, method := range []string{"/grpc.Early/Put", "/grpc.EarlyHead/Put"} {
@@ -308,7 +308,9 @@ func grpcWebEarlyStatusRefused(t *testing.T, h2 bool, method string) { //nolint:
 	defer pr.Close()
 	go func() {
 		_, _ = pw.Write(msg[:3])
-		time.Sleep(300 * time.Millisecond)
+		time.Sleep(200 * time.Millisecond) // the message has begun at the proxy
+		close(e.earlyGo)
+		time.Sleep(300 * time.Millisecond) // the server's OK is there
 		_, _ = pw.Write(msg[3:])
 		pw.Close()
 	}()

@@ -79,6 +79,7 @@ type testEnv struct {
 	routes     map[string]string // dial address -> another local server
 	dialed     []string          // every address the proxy dialed
 	sseGo      chan struct{}     // closed to let /sse send its second event
+	earlyGo    chan struct{}     // closed to let /grpc.Early*/ send its status
 	gitRoot    string            // bare repos served under /git/ (real git http-backend)
 	accessSeen int               // access entries lastAccess has returned so far
 	located    []string          // real values of withLocations' secrets (bound to apiHost only)
@@ -118,7 +119,7 @@ func newTestEnv(tb testing.TB) *testEnv {
 	tb.Helper()
 	e := &testEnv{
 		t: tb, dir: tb.TempDir(), logBuf: &syncBuffer{},
-		bound: map[string]bool{apiHost: true, "a.wild.proxytest.invalid": true}, sseGo: make(chan struct{}),
+		bound: map[string]bool{apiHost: true, "a.wild.proxytest.invalid": true}, sseGo: make(chan struct{}), earlyGo: make(chan struct{}),
 	}
 	e.storeDir = filepath.Join(e.dir, "store")
 	if err := (store.DirStore{Dir: e.storeDir}).Set("TEST_KEY", realVal); err != nil {
@@ -307,9 +308,15 @@ func (e *testEnv) grpcChat(w http.ResponseWriter, r *http.Request) {
 
 // grpcEarly answers a gRPC-Web call with grpc-status 0 before it reads
 // the request: in a trailer frame, or in the headers (trailers-only)
-// under /grpc.EarlyHead/. Then it reads the
-// request, recording each message as grpcChat does.
+// under /grpc.EarlyHead/. It answers once earlyGo is closed: before the
+// first message has begun, its OK would rightly end the call. Then it
+// reads the request, recording each message as grpcChat does.
 func (e *testEnv) grpcEarly(w http.ResponseWriter, r *http.Request) {
+	select {
+	case <-e.earlyGo:
+	case <-r.Context().Done():
+		return
+	}
 	rc := http.NewResponseController(w)
 	_ = rc.EnableFullDuplex()
 	w.Header().Set("Content-Type", "application/grpc-web+proto")
