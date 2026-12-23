@@ -42,8 +42,9 @@ web: `doctor` says how to start it again.
 
 After `add`, delete the old `export ACME_API_KEY=...` line, put the
 placeholder `add` printed in any `.env` that had the key, and open a new
-terminal. Most tools that honor `HTTPS_PROXY` (curl, git, `gh`, Python, Go,
-Node 22.21+) work as before ([exceptions](docs/limits.md#limits)).
+terminal. Most tools that honor `HTTPS_PROXY` (curl, git, `gh`, Go, Node
+22.21+, Python other than macOS's own `/usr/bin/python3`) work as before
+([exceptions](docs/limits.md#limits)).
 
 No key at hand? [Try it with a made-up one](docs/GUIDE.md#try-it-with-a-made-up-key).
 

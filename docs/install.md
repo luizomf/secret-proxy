@@ -18,7 +18,9 @@ packages default to `GOTOOLCHAIN=local` and refuse instead). Then
    `~/.zshrc` (or `~/.bashrc`; `~/.bash_profile` on macOS), once, with a
    `PATH` line for `~/.local/bin` when it's missing. Anything but `y`, or no
    terminal, leaves the file alone and prints the lines and the command
-   that appends them: `setup -rc` (for an agent or a script).
+   that appends them: `setup -rc` (for an agent or a script). It gets here
+   only once the proxy answers: with it down, new terminals would have no
+   HTTPS, so setup says how to start it and to run setup again.
 
 `--dry-run` prints the plan and changes nothing. The store defaults to
 `keychain` on macOS and `systemd-creds` on Linux;
@@ -58,11 +60,12 @@ own supervisor); it runs until you stop it:
 ./secret-proxy setup -store dir:~/.config/secret-proxy/secrets
 ```
 
-(`-store` is for where systemd runs but not for you.) Then, in a new
-terminal:
+(`-store` is for where systemd runs but not for you.) Then start the proxy,
+and run setup again for your shell's line:
 
 ```sh
-secret-proxy serve -log ~/.local/state/secret-proxy.log &
+~/.local/bin/secret-proxy serve -log ~/.local/state/secret-proxy.log &
+~/.local/bin/secret-proxy setup
 ```
 
 `-log` rotates that file at 10 MiB, like the macOS LaunchAgent's log.

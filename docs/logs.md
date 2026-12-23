@@ -67,8 +67,9 @@ check_url refuse it: that line also has `"check_keyless": true`, and its
 `401` is the expected answer, so a watcher looking for failures skips a
 passthrough `401` with `"check_keyless"`. Any client can send such an id,
 so a `blocked` or `failed` line counts whatever it carries. `log` marks
-check lines `(check)` or `(check, no key)`, and `-summary` counts the ones
-that went through apart. `secret-proxy log -verdict blocked
+check lines `(check)` or `(check, no key)`, gives the second its reason (the
+key was left out on purpose), and `-summary` counts the ones that went
+through apart. `secret-proxy log -verdict blocked
 -sandbox site-bot` shows the last ones (all files and their older ones
 merged in time order without `-sandbox`); `-since 6h` (or `90m`, `7d`)
 only the recent ones; `-json` the raw lines. Lines it can't read are

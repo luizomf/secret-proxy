@@ -287,7 +287,12 @@ func Remove(state, cfgPath string, args []string, e SysEnv) error { //nolint:goc
 	if err := writeConfig(cfgPath, orig, out); err != nil {
 		return fmt.Errorf("%w; nothing removed, run remove again", err)
 	}
-	fmt.Fprintf(e.out, "Removed %s from %s. The running proxy drops it within 2 seconds.\n", both, cfgPath)
+	if down := e.probeProxy(cfg.Listen, state); down == nil {
+		fmt.Fprintf(e.out, "Removed %s from %s. The running proxy drops it within 2 seconds.\n", both, cfgPath)
+	} else {
+		fmt.Fprintf(e.out, "Removed %s from %s. The proxy isn't running (%s: %v), so there was nothing to reload.\n  To start it: %s\n",
+			both, cfgPath, cfg.Listen, down, startFix(state, cfgPath, e))
+	}
 	if len(grantedTo) > 0 {
 		fmt.Fprintf(e.out, "  Also took it from the sandboxes %s; restart their containers to drop the placeholder.\n", strings.Join(grantedTo, ", "))
 	}

@@ -770,6 +770,8 @@ func startFix(state, cfgPath string, e SysEnv) string {
 		return "from a login session: " + svc.restartCmd()
 	case noSystemd:
 		return withoutSystemd(self)
+	case installed && e.goos == "darwin" && !svc.running(): // kickstart needs a loaded LaunchAgent
+		return svc.startCmd()
 	case installed:
 		return svc.restartCmd() + "  (log: " + svc.logHint() + ")"
 	}

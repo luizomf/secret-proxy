@@ -334,8 +334,13 @@ func TestCheckKeylessMarked(t *testing.T) {
 	if keyless.Status != 401 || keyless.Verdict != verdictPassthrough || keyed.Status != 200 || keyed.Verdict != verdictSwapped {
 		t.Fatalf("keyless %+v\nkeyed %+v", keyless, keyed)
 	}
-	if c := logColumns(keyless); c[2] != "passthrough (check, no key)" {
-		t.Errorf("log shows %q", c[2])
+	if c := logColumns(keyless); c[2] != "passthrough (check, no key)" || c[8] == "-" {
+		t.Errorf("log shows %q", c)
+	}
+	refused := keyless // a refusal keeps the proxy's own reason
+	refused.Verdict, refused.Reason = verdictBlocked, "not on the sandbox's allowlist"
+	if c := logColumns(refused); c[8] != refused.Reason {
+		t.Errorf("a refusal's reason became %q", c[8])
 	}
 	prog := keyless
 	prog.Check, prog.CheckKeyless = "", false

@@ -12,6 +12,7 @@ import (
 	"io"
 	"maps"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -330,12 +331,16 @@ func logColumns(a access) [9]string {
 	}
 	switch {
 	case a.CheckKeyless:
-		v += " (check, no key)" // its 401 is expected
+		v += " (check, no key)"
 	case a.Check != "":
 		v += " (check)"
 	}
 	reason := a.Reason
-	if reason == "" {
+	switch {
+	case reason != "":
+	case a.CheckKeyless && a.Verdict == verdictPassthrough && (a.Status == http.StatusUnauthorized || a.Status == http.StatusForbidden):
+		reason = fmt.Sprintf("sent without the key on purpose: %d is the right answer", a.Status)
+	default:
 		reason = "-"
 	}
 	return [9]string{

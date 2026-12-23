@@ -805,7 +805,7 @@ func TestRemoveAndAddKeepSandboxesValid(t *testing.T) {
 	 {"name":"B","placeholder":"`+ph2+`","hosts":["b.example"],"headers":["Authorization"]}],
 	 "sandboxes":[{"name":"s1","allow":["*"],"secrets":["A","B"]},{"name":"s2","secrets":["GH_TOKEN=B"]}]}`), 0o600))
 	var out bytes.Buffer
-	e := SysEnv{out: &out, err: &out, newStore: store.New, in: bufio.NewReader(strings.NewReader(""))}
+	e := SysEnv{out: &out, err: &out, newStore: store.New, probeProxy: func(string, string) error { return nil }, in: bufio.NewReader(strings.NewReader(""))}
 	if err := Remove(dir, cfgPath, []string{"B"}, e); err != nil {
 		t.Fatal(err)
 	}

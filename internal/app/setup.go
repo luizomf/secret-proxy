@@ -27,7 +27,8 @@ First run, and safe to run again. Each step is skipped when already done:
   5. on a terminal, asks (default no) to append eval "$(secret-proxy env)"
      to your shell's rc file, once, plus a PATH line when ~/.local/bin
      isn't on PATH yet; with no terminal it only prints the lines, and
-     -rc appends them without asking
+     -rc appends them without asking. Only once the proxy answers: until
+     then new terminals would have no HTTPS
 
   -dry-run     print what it would do, change nothing
   -store SPEC  store for a new config: keychain (macOS default; keychain-acl
@@ -85,6 +86,7 @@ func Setup(state, cfgPath string, args []string, e SysEnv) error { //nolint:goco
 		return err
 	}
 	rc.yes = *rcYes
+	byPath := rc.runByPath(e, self)
 	noService := false
 	if *dry {
 		e.printDryRun(plan, rc, install)
@@ -105,7 +107,7 @@ func Setup(state, cfgPath string, args []string, e SysEnv) error { //nolint:goco
 			fmt.Fprintln(e.out, "➖ "+a.what)
 			if a.noService {
 				noService = true
-				fmt.Fprintln(e.out, "   "+withoutSystemd(self))
+				fmt.Fprintln(e.out, "   "+withoutSystemd(byPath))
 			}
 			continue
 		}
@@ -127,8 +129,17 @@ func Setup(state, cfgPath string, args []string, e SysEnv) error { //nolint:goco
 					if noUserManager(err) {
 						why, hint = "systemctl --user can't reach a user manager in this session", "\n   "+lingerHint
 					}
-					fmt.Fprintf(e.out, "➖ %s%s\n", noServiceLine(why, self), hint)
+					fmt.Fprintf(e.out, "➖ %s%s\n", noServiceLine(why, byPath), hint)
 					continue
+				}
+				if errors.As(err, &unitStartError{}) {
+					// systemd refuses to start a unit that kept failing: the
+					// same ending as a proxy that never answered.
+					if cfg, cfgErr := loadConfig(cfgPath); cfgErr == nil {
+						if down := e.probeProxy(cfg.Listen, state); down != nil {
+							e.printProxyDown(cfg.Listen, cfgPath, self, down, false, rc)
+						}
+					}
 				}
 				return fmt.Errorf("%s: %w", a.what, err)
 			}
@@ -149,19 +160,21 @@ func Setup(state, cfgPath string, args []string, e SysEnv) error { //nolint:goco
 	if err != nil {
 		return err
 	}
-	up := e.probeProxy(cfg.Listen, state)
-	for deadline := time.Now().Add(setupWait); up != nil && time.Now().Before(deadline); {
-		time.Sleep(200 * time.Millisecond)
-		up = e.probeProxy(cfg.Listen, state)
+	up := e.awaitProxy(cfg.Listen, state)
+	if up != nil && !noService && e.goos == "darwin" {
+		// launchd can hold a freshly loaded agent's first start back while
+		// a login session settles. No -k: a proxy that is only slow lives.
+		if err := e.svc("launchctl", "kickstart", e.service().domain()+"/"+launchdLabel); err != nil {
+			up = fmt.Errorf("%w (%w)", up, err)
+		} else {
+			up = e.awaitProxy(cfg.Listen, state)
+		}
 	}
-	switch {
-	case up != nil && noService:
-		fmt.Fprintf(e.out, "➖ the proxy isn't running yet: start it with %s serve &\n", self)
-	case up != nil:
-		fmt.Fprintf(e.out, "❌ the proxy doesn't answer on %s yet (%v); its log: %s\n", cfg.Listen, up, e.service().logHint())
-	default:
-		fmt.Fprintf(e.out, "✅ the proxy answers on %s\n", cfg.Listen)
+	if up != nil {
+		e.printProxyDown(cfg.Listen, cfgPath, self, up, noService, rc)
+		return nil
 	}
+	fmt.Fprintf(e.out, "✅ the proxy answers on %s\n", cfg.Listen)
 	// Over SSH the login Keychain takes no writes: say so now, not at the
 	// first add (README walk-through: setup all ✅, then add failed). add
 	// and set hand the value to the running proxy (storesock.go), which
@@ -184,7 +197,7 @@ func Setup(state, cfgPath string, args []string, e SysEnv) error { //nolint:goco
 	}
 	// Until a new shell has ~/.local/bin on PATH, call the binary by path.
 	if rc.pathLine != "" && (!appended || noTTYShells) {
-		self = shellQuote(e.tilde(rc.bin)) + strings.TrimPrefix(self, "secret-proxy")
+		self = rc.runByPath(e, self)
 	}
 	if noTTYShells {
 		fmt.Fprintf(e.out, "\nNext:\n  1. Run first, in every shell with no terminal (it also puts secret-proxy on PATH): %s   (a new terminal does it by itself)\n", rc.line)
@@ -194,6 +207,54 @@ func Setup(state, cfgPath string, args []string, e SysEnv) error { //nolint:goco
 	fmt.Fprintf(e.out, "  2. %s add NAME   for each API key (it asks the rest)\n", self)
 	fmt.Fprintf(e.out, "  3. %s doctor     no ❌ means ready\n", self)
 	return nil
+}
+
+// awaitProxy probes the proxy until it answers or setupWait is over.
+func (e SysEnv) awaitProxy(listen, state string) error {
+	err := e.probeProxy(listen, state)
+	for deadline := time.Now().Add(setupWait); err != nil && time.Now().Before(deadline); {
+		time.Sleep(200 * time.Millisecond)
+		err = e.probeProxy(listen, state)
+	}
+	return err
+}
+
+// printProxyDown is how setup ends when the proxy doesn't answer. The rc
+// line would send every new terminal's HTTPS to a proxy that isn't there,
+// so setup leaves it out, says how to start the proxy, and has the user
+// run it again.
+func (e SysEnv) printProxyDown(listen, cfgPath, self string, down error, noService bool, rc rcStep) {
+	svc := e.service()
+	start := "Start the proxy: " + svc.restartCmd()
+	if noService {
+		fmt.Fprintf(e.out, "➖ the proxy isn't running on %s: nothing here starts it for you\n", listen)
+		start = "Start the proxy, and keep it running: " + rc.runByPath(e, self) + " serve &"
+	} else {
+		fmt.Fprintf(e.out, "❌ the proxy doesn't answer on %s: %v\n", listen, down)
+		if svc.log == "" || files.Exists(svc.log) {
+			fmt.Fprintln(e.out, "   its log may say why: "+svc.logHint())
+		} else {
+			fmt.Fprintln(e.out, "   it wrote no log, so macOS hasn't started it")
+		}
+	}
+	switch {
+	case rc.present:
+		fmt.Fprintf(e.out, "⚠️ %s already sends new terminals through the proxy: they have no HTTPS until it answers\n", e.tilde(rc.path))
+	case rc.path != "":
+		fmt.Fprintf(e.out, "➖ %s is unchanged: with the proxy down, new terminals would have no HTTPS\n", e.tilde(rc.path))
+	}
+	fmt.Fprintln(e.out, "\nNext:")
+	n := 0
+	step := func(s string) { n++; fmt.Fprintf(e.out, "  %d. %s\n", n, s) }
+	if errors.Is(down, errPortTaken) {
+		step(fmt.Sprintf("Free %s (%s shows what holds it), or set another \"listen\" in %s", listen, e.portHolderCmd(listen), e.tilde(cfgPath)))
+	}
+	step(start)
+	again := rc.setup
+	if rc.yes {
+		again = rc.setupRC
+	}
+	step("Run setup again, to finish with your shell: " + again)
 }
 
 // printDryRun lists what setup would do, step by step, changing nothing.
@@ -433,6 +494,19 @@ func (e SysEnv) onPath(dir string) bool {
 	return false
 }
 
+// unitStartError: systemd has the unit and didn't start it.
+type unitStartError struct{ error }
+
+func (u unitStartError) Unwrap() error { return u.error }
+
+// startUnit runs a systemctl verb that starts the unit.
+func (e SysEnv) startUnit(verb ...string) error {
+	if err := e.svc("systemctl", append(append([]string{"--user"}, verb...), "secret-proxy")...); err != nil {
+		return unitStartError{err}
+	}
+	return nil
+}
+
 // serviceStep writes the LaunchAgent or unit when it differs and loads
 // it; with nothing changed it only makes sure the service runs.
 func (e SysEnv) serviceStep(bin string, extra []string, binChanged bool) action {
@@ -481,11 +555,11 @@ func (e SysEnv) serviceStep(bin string, extra []string, binChanged bool) action 
 		if err := sc("daemon-reload"); err != nil {
 			return err
 		}
-		if err := sc("enable", "--now", "secret-proxy"); err != nil {
+		if err := e.startUnit("enable", "--now"); err != nil {
 			return err
 		}
 		if restart {
-			return sc("restart", "secret-proxy")
+			return e.startUnit("restart")
 		}
 		return nil
 	}
@@ -547,7 +621,17 @@ type rcStep struct {
 	bin      string
 	present  bool
 	yes      bool   // setup -rc: append without asking
-	setupRC  string // the command that appends without asking
+	setup    string // the command that runs setup again
+	setupRC  string // the same, appending without asking
+}
+
+// runByPath is self calling the installed binary by path while no shell
+// has it on PATH yet.
+func (r rcStep) runByPath(e SysEnv, self string) string {
+	if r.pathLine == "" {
+		return self
+	}
+	return shellQuote(e.tilde(r.bin)) + strings.TrimPrefix(self, "secret-proxy")
 }
 
 // lines is what goes at the end of the rc file.
@@ -573,9 +657,10 @@ func (e SysEnv) rcStep(bin, state, cfgPath string) rcStep {
 	if s := selfCmd(state, cfgPath); s != "secret-proxy" {
 		cmd += strings.TrimPrefix(s, "secret-proxy")
 	}
-	r := rcStep{line: `eval "$(` + cmd + ` env)"`, bin: bin, setupRC: cmd + " setup -rc"}
-	if selfCmd(state, cfgPath) != "secret-proxy" {
-		r.setupRC += " -service" // a state elsewhere installs only with -service
+	r := rcStep{line: `eval "$(` + cmd + ` env)"`, bin: bin, setup: cmd + " setup", setupRC: cmd + " setup -rc"}
+	if selfCmd(state, cfgPath) != "secret-proxy" { // a state elsewhere installs only with -service
+		r.setup += " -service"
+		r.setupRC += " -service"
 	}
 	if dir := filepath.Dir(bin); !e.onPath(dir) {
 		if rest, ok := strings.CutPrefix(dir, e.home+"/"); ok && !strings.ContainsAny(rest, "\"$`\\") {

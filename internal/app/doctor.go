@@ -183,10 +183,20 @@ func findLines(names ...string) string {
 	return "grep -Hn " + strings.Join(e, " ") + " ~/.zshrc ~/.bashrc ~/.profile 2>/dev/null | cut -d: -f1,2"
 }
 
+// errPortTaken: a program that isn't this state's proxy answers on its
+// address. portTakenError is one, and says which.
+var errPortTaken = errors.New("the port is taken")
+
+type portTakenError string
+
+func (p portTakenError) Error() string   { return string(p) }
+func (portTakenError) Is(err error) bool { return err == errPortTaken }
+
 // proxyAnswers is doctor's and setup's probe: the proxy answers a plain
 // GET with its own 400 ("secret-proxy: only CONNECT ..."), which tells it
 // apart from anything else on that port, and names its CA key, which
 // tells this state's proxy from another state's on the same port.
+// A port someone else holds is errPortTaken.
 func proxyAnswers(addr, state string) error {
 	c := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{Proxy: nil}}
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://"+addr+"/", nil)
@@ -201,12 +211,12 @@ func proxyAnswers(addr, state string) error {
 	head := make([]byte, len("secret-proxy:"))
 	n, _ := io.ReadFull(resp.Body, head)
 	if string(head[:n]) != "secret-proxy:" {
-		return errors.New("something else answers there")
+		return portTakenError("something else answers there")
 	}
 	if b, err := os.ReadFile(filepath.Join(state, ca.CertFile)); err == nil { //nolint:gosec // G304: the state dir's own CA certificate
 		if blk, _ := pem.Decode(b); blk != nil {
 			if c, err := x509.ParseCertificate(blk.Bytes); err == nil && resp.Header.Get(ca.IDHeader) != ca.ID(c.PublicKey) {
-				return errors.New("another secret-proxy answers there (its CA isn't this state's)")
+				return portTakenError("another secret-proxy answers there (its CA isn't this state's)")
 			}
 		}
 	}

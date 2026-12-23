@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -308,6 +309,15 @@ func (s service) restartCmd() string {
 		return "launchctl kickstart -k " + s.domain() + "/" + launchdLabel
 	}
 	return "systemctl --user restart secret-proxy"
+}
+
+// portHolderCmd is a command that shows what listens on addr's port.
+func (e SysEnv) portHolderCmd(addr string) string {
+	_, port, _ := net.SplitHostPort(addr) // the config's listen address, validated
+	if e.goos == "darwin" {
+		return "lsof -nP -iTCP:" + port + " -sTCP:LISTEN"
+	}
+	return "ss -ltnp 'sport = :" + port + "'"
 }
 
 // logHint is where the proxy's log is read.

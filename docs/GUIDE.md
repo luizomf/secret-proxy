@@ -84,8 +84,8 @@ That keeps each key as a plain file (mode 600), unencrypted on disk.
 
 **No systemd at all** (a container, WSL without systemd)? Use that `dir:`
 store too; setup then says there's no background service, and you start
-the proxy yourself: `secret-proxy serve &` ([Install](install.md#install),
-"Without systemd").
+the proxy yourself: `~/.local/bin/secret-proxy serve &`, then run setup again
+([Install](install.md#install), "Without systemd").
 
 At the end `setup` asks to add this line to the **end** of `~/.zshrc` (or
 `~/.bashrc`), plus a `PATH` line if `~/.local/bin` isn't on your `PATH` yet:
@@ -100,7 +100,7 @@ call). Otherwise the real key comes right back; `secret-proxy doctor` spots
 it. Open a new terminal.
 
 No terminal (an agent, a script)? `setup -rc` appends the lines without
-asking.
+asking, once the proxy answers.
 
 **Developers on macOS:** `just install-mac` does the same from a checkout
 with [just](https://github.com/casey/just) installed. It runs the tests,

@@ -74,7 +74,7 @@ func TestSetupAndDoctorWithoutSystemd(t *testing.T) {
 		t.Fatalf("setup: %v\n%s", err, s.out)
 	}
 	out := s.out.String()
-	for _, want := range []string{"➖ no background service: systemctl isn't installed", "serve &", "Next:", `eval "$(`} {
+	for _, want := range []string{"➖ no background service: systemctl isn't installed", "serve &", "Next:", " setup -service\n"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("setup output lacks %q:\n%s", want, out)
 		}
