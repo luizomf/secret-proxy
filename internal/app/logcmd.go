@@ -343,14 +343,18 @@ func logColumns(a access) [9]string {
 	default:
 		reason = "-"
 	}
+	who := a.Sandbox
+	if a.Program != "" {
+		who += " (" + safeText(a.Program) + ")"
+	}
 	return [9]string{
-		a.Time.Local().Format("01-02 15:04:05"), a.Sandbox, v, a.Method, a.Host,
+		a.Time.Local().Format("01-02 15:04:05"), who, v, a.Method, a.Host,
 		strconv.Itoa(a.Status), strconv.FormatInt(a.Up, 10), strconv.FormatInt(a.Down, 10), reason,
 	}
 }
 
 // followWidths pads -f's columns, which can't be aligned after the fact.
-var followWidths = [9]int{14, 12, 22, 7, 34, 6, 9, 9, 0}
+var followWidths = [9]int{14, 22, 22, 7, 34, 6, 9, 9, 0}
 
 // followHeader names -f's columns at their widths.
 func followHeader() string {

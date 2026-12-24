@@ -679,7 +679,7 @@ func (p *Proxy) acceptDB(l *dbListener) {
 
 func (p *Proxy) dbEntry(sandbox, method, address string) *access {
 	host, port, _ := net.SplitHostPort(address)
-	ent := p.entry(sandbox, "", host, port)
+	ent := p.entry(context.Background(), sandbox, "", host, port)
 	if method != "" {
 		ent.Method = method
 	}
@@ -797,6 +797,9 @@ func (p *Proxy) serveDB(l *dbListener, c net.Conn) {
 	if sb == nil {
 		v := p.judgeConn(c)
 		ss.peer = &v
+		if v.ok {
+			ss.ent.caller = connCaller(c)
+		}
 	}
 	ss.ent.Secrets = []string{s.Name}
 	// A deadline fails only on a closed connection, whose next read or

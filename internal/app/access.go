@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -23,10 +24,11 @@ import (
 
 // The access log: one JSON line per tunnel, per request inside an
 // intercepted connection or over plain http://, and per refusal. It holds
-// who (host or sandbox), where (host:port), the verdict, the status and
-// the bytes; never a header, body, path or query, and reasons are fixed
-// text, never an upstream's error message. One exception: a request's check
-// id (takeCheckID), 32 hex digits a client sends for its own line.
+// who (host or sandbox, and the host's program), where (host:port), the
+// verdict, the status and the bytes; never a header, body, path or query,
+// and reasons are fixed text, never an upstream's error message. Two exceptions, both a client's
+// own: a request's check id (takeCheckID), 32 hex digits sent for its own
+// line, and its program's file name (caller.go), cut to printable ASCII.
 const (
 	accessLogFile = "access.log"
 
@@ -98,10 +100,13 @@ func (c *Config) rotationFor(sandbox string) (maxSize int64, keep int) {
 type access struct {
 	Time    time.Time `json:"time"`
 	Sandbox string    `json:"sandbox"` // "host" for the host's listener
-	Method  string    `json:"method"`
-	Host    string    `json:"host"` // host:port
-	Verdict string    `json:"verdict"`
-	Secrets []string  `json:"secrets,omitzero"` // names swapped in
+	// Program is the host program that called, by its file's name, or
+	// "unknown": a hint (caller.go). None on a sandbox's line.
+	Program string   `json:"program,omitzero"`
+	Method  string   `json:"method"`
+	Host    string   `json:"host"` // host:port
+	Verdict string   `json:"verdict"`
+	Secrets []string `json:"secrets,omitzero"` // names swapped in
 	// TLS is a database or broker relay's upstream TLS version ("1.2",
 	// "1.3") on a session's open and close lines; none for a plain one.
 	TLS    string `json:"tls,omitzero"`
@@ -120,13 +125,16 @@ type access struct {
 	Check        string `json:"check,omitzero"`
 	CheckKeyless bool   `json:"check_keyless,omitzero"`
 
-	start time.Time
+	start  time.Time
+	caller *caller // Program's lookup, for the host's
 	// bodySkip is why a body the request's bindings declare a field in
 	// wasn't inspected: the answer says so (Proxy-Status).
 	bodySkip string
 }
 
-func (p *Proxy) entry(sandbox, method, host, port string) *access {
+// entry starts the line of a call to host:port; ctx is its connection's,
+// which knows the program behind it.
+func (p *Proxy) entry(ctx context.Context, sandbox, method, host, port string) *access {
 	sandbox = sandboxLabel(sandbox)
 	if !hostname.Valid(host) {
 		host = "(invalid)" // whatever a client typed there stays out
@@ -134,7 +142,7 @@ func (p *Proxy) entry(sandbox, method, host, port string) *access {
 	if !validPort(port) {
 		port = "0"
 	}
-	return &access{Sandbox: sandbox, Method: logMethod(method), Host: net.JoinHostPort(host, port), start: time.Now()}
+	return &access{Sandbox: sandbox, Method: logMethod(method), Host: net.JoinHostPort(host, port), start: time.Now(), caller: callerOf(ctx)}
 }
 
 // sandboxLabel names a listener in the logs: the sandbox, or "host".
@@ -337,6 +345,9 @@ func (l *accessLog) write(a *access) {
 	}
 	a.Time = time.Now().UTC()
 	a.MS = time.Since(a.start).Milliseconds()
+	if a.Sandbox == "host" && a.Program == "" {
+		a.Program = a.caller.program()
+	}
 	b, err := json.Marshal(a)
 	if err != nil {
 		return

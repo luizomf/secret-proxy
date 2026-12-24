@@ -89,6 +89,7 @@ type peerResult struct {
 type peerVerdict struct {
 	once sync.Once
 	peerResult
+	caller *caller // the program behind an accepted one, for the log alone
 }
 
 type peerKey struct{}
@@ -163,6 +164,13 @@ func (p *Proxy) peerAllowed(w http.ResponseWriter, r *http.Request) bool {
 			v.stale = true
 			v.why = "this looks like host capture's catcher without a valid token: it predates this proxy, or its supervisor couldn't write the token (its log says). Update it: sudo secret-proxy capture on"
 		}
+		if v.ok {
+			s := clientSocket{local: client, remote: ta.AddrPort()}
+			if c, ok := capturedSocket(r); ok {
+				s = c // not the catcher, which is who dialed the proxy
+			}
+			v.caller = findCaller(s)
+		}
 	})
 	if v.ok {
 		return true
@@ -199,7 +207,7 @@ func (p *Proxy) judgeConn(c net.Conn) peerResult {
 func (p *Proxy) refusePeer(ctx context.Context, method, target string, v *peerResult) {
 	p.refusePeerLog(ctx, v)
 	host, port := splitTarget(target, "443")
-	ent := p.entry("", method, host, port)
+	ent := p.entry(ctx, "", method, host, port)
 	p.access.write(ent.done(verdictBlocked, http.StatusForbidden, "another user"))
 }
 

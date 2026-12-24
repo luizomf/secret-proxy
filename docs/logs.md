@@ -46,9 +46,22 @@ error message. The proxy's own log names paths, cut at 200 bytes and with
 any placeholder replaced by its secret's name.
 
 ```json
+{"time":"…","sandbox":"host","program":"gh","method":"GET","host":"api.github.com:443","verdict":"swapped","secrets":["GH_TOKEN"],"status":200,"up":0,"down":5120,"ms":212}
 {"time":"…","sandbox":"site-bot","method":"GET","host":"api.github.com:443","verdict":"swapped","secrets":["GH_TOKEN"],"status":200,"up":0,"down":5120,"ms":212}
 {"time":"…","sandbox":"site-bot","method":"CONNECT","host":"wiki.home.arpa:443","verdict":"blocked","reason":"internal address off this machine (…)","status":502,"up":0,"down":0,"ms":0}
 ```
+
+**Which program called:** a host line's `program` is the file name of the
+program that opened the connection, never its arguments or folders (one
+installed as `NAME/versions/1.2.3` is `NAME`). A script shows as what
+runs it (`python3.14`, `node`), and `git` as its helper `git-remote-http`.
+Under [host capture](capture.md) it is the captured program, not the
+catcher. It says `unknown` when the program left before it was found,
+runs as another user (a container's root on the host's network), or its
+file is gone. **It is a hint, never a guard:** a program picks its own file
+name, and nothing in the proxy decides by it. The lookup runs beside the
+request and makes its line wait 50 ms at most. A sandbox's line has no
+`program`: its socket already says who it is.
 
 A [database](databases.md#databases) or [broker](brokers.md#message-brokers)
 relay's open and close lines also name the TLS version it agreed with
@@ -60,9 +73,10 @@ why), `failed` (it tried and couldn't). A `check` or `doctor` request's line als
 has `"check"`, a random id the command sent in a `Secret-Proxy-Check`
 header: the proxy takes that header off before forwarding (a request it
 decrypts; check_url's host is bound, so it does) and writes the id, so the
-command reads its own request's line, never another client's. The id is
-the one thing a client chooses that reaches the log, as 32 hex digits or
-not at all. After a `2xx`, `check` asks once more without the key, to see
+command reads its own request's line, never another client's. The id and
+the program's file name are all a client chooses that reaches the log: the
+id as 32 hex digits or not at all, the name as at most 40 characters of
+printable ASCII. After a `2xx`, `check` asks once more without the key, to see
 check_url refuse it: that line also has `"check_keyless": true`, and its
 `401` is the expected answer, so a watcher looking for failures skips a
 passthrough `401` with `"check_keyless"`. Any client can send such an id,
@@ -135,22 +149,22 @@ nothing it doesn't: no header, body, path, query or value.
 ## Watch
 
 `secret-proxy watch` is the access log as a live screen, to leave open in
-a terminal pane: which host was called, with which key (its name), how it
-went and how long it took. `q` or Ctrl+C leaves.
+a terminal pane: which program called which host, with which key (its
+name), how it went and how long it took. `q` or Ctrl+C leaves.
 
 ```text
 secret-proxy since 12-22 21:23        ▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▁▁▅▂▁▂█▁ peak 32/min
 ● 91 key  ○ 9 no key  ┄ 15 tunnel  ! 3 failed  ✗ 1 blocked
 ────────────────────────────────────────────────────────────────────────────────
-21:03:02 ○ example.com                 no key                   200   80ms
-21:08:02 ○ example.com                 no key                   200   80ms
-21:13:02 ○ example.com                 no key                   200   80ms
-21:15:32 ● api.github.com              GH_TOKEN                 200  271ms   ×60
-21:18:44 ┄ registry.npmjs.org          tunnel, 2 open                 open   ×15
+21:03:02 ○ (curl) example.com          no key                   200   80ms
+21:08:02 ○ (curl) example.com          no key                   200   80ms
+21:13:02 ○ (curl) example.com          no key                   200   80ms
+21:15:32 ● (gh) api.github.com         GH_TOKEN                 200  271ms   ×60
+21:18:44 ┄ (node) registry.npmjs.org   tunnel, 2 open                 open   ×15
 21:19:37 ✗ site-bot > pypi.org         not on the sandbox's a…  403    0ms
-21:21:33 ● [id].r2.storage.example     R2_ACCESS_KEY_ID+R2_SE…  200  174ms    ×2
-21:22:32 ! wiki.home.arpa:8443         connection refused       502    9ms    ×3
-21:22:55 ● api.github.com              GH_TOKEN                 200  239ms   ×28
+21:21:33 ● (rclone) [id].r2.storage.…  R2_ACCESS_KEY_ID+R2_SE…  200  174ms    ×2
+21:22:32 ! (curl) wiki.home.arpa:8443  connection refused       502    9ms    ×3
+21:22:55 ● (gh) api.github.com         GH_TOKEN                 200  239ms   ×28
 21:22:59 ● site-bot > …i.acme.example  ACME_API_KEY             401  120ms
 keys  ACME_API_KEY ×1  GH_TOKEN ×88  R2_ACCESS_KEY_ID ×2  +1
 ```
@@ -173,8 +187,10 @@ keys  ACME_API_KEY ×1  GH_TOKEN ×88  R2_ACCESS_KEY_ID ×2  +1
   session a relay cut gets a `!` row of its own, with the reason.
 - A `+` after a count (`✗ 100+ blocked`): the proxy left refused or
   failed lines out of the log (its limit is above), so there were more.
-- A sandbox's calls read `NAME > host`. The host's own programs all log as
-  `host`, so the screen can't say which of them called.
+- A sandbox's calls read `NAME > host`; the host's own programs'
+  `(program) host`. The program's name is a hint (above), `unknown` when
+  there was none to tell; a line from before the log had it shows the host
+  alone.
 - `-since` (default `1h`) is how far back the first screen looks, at most
   the last MiB of each log and of its newest older file. `since` at the top
   is where the counts really start. `-sandbox` and `-verdict` filter as in `log`.
@@ -189,6 +205,6 @@ the access log's, so no header, body, path, query or value, and less than
 that where a name itself may tell: a part of a host name that looks like
 an id or a token (an account's own host, a webhook's) shows as `[id]`.
 That is a guess by its shape, so a short or wordy one still shows, and
-so do your internal names and addresses: mind them before you share the
+so do your internal names and addresses, and your programs' names: mind them before you share the
 screen.
 `secret-proxy log` has every name whole.

@@ -33,9 +33,9 @@ const (
 // connection: the socket whose local address is client and whose
 // remote is server.
 func peerUID(client, server netip.AddrPort) (int, error) {
-	uid, err := diagUID(client, server)
+	o, err := diagOwner(client, server)
 	if err == nil {
-		return uid, nil
+		return o.uid, nil
 	}
 	// A miss is asked again of /proc/net/tcp too: sock_diag also answers
 	// ENOENT when the kernel has no TCP diag module to ask.
@@ -52,32 +52,50 @@ func peerUID(client, server netip.AddrPort) (int, error) {
 	return uid, perr
 }
 
-// diagUID asks sock_diag for exactly one socket. A client that dialed an
-// IPv4-mapped address has an IPv6 socket, so a miss as IPv4 asks again
-// as IPv6 with the mapped addresses.
-func diagUID(client, server netip.AddrPort) (int, error) {
+// sockOwner is who holds a socket.
+type sockOwner struct {
+	uid   int
+	inode uint32 // what /proc/PID/fd calls it
+}
+
+// diagOpen is a sock_diag socket; the caller closes it.
+func diagOpen() (int, error) {
 	fd, err := syscall.Socket(syscall.AF_NETLINK, syscall.SOCK_DGRAM|syscall.SOCK_CLOEXEC, netlinkSockDiag)
 	if err != nil {
 		return -1, err
 	}
-	defer syscall.Close(fd)
 	tv := syscall.Timeval{Sec: 2}
 	// Without the timeout a lost answer would block the request for good.
 	if err := syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &tv); err != nil {
+		syscall.Close(fd)
 		return -1, err
 	}
 	if err := syscall.Bind(fd, &syscall.SockaddrNetlink{Family: syscall.AF_NETLINK}); err != nil {
+		syscall.Close(fd)
 		return -1, err
 	}
+	return fd, nil
+}
+
+// diagOwner asks sock_diag for exactly one socket. A client that dialed an
+// IPv4-mapped address has an IPv6 socket, so a miss as IPv4 asks again
+// as IPv6 with the mapped addresses.
+func diagOwner(client, server netip.AddrPort) (sockOwner, error) {
+	fd, err := diagOpen()
+	if err != nil {
+		return sockOwner{uid: -1}, err
+	}
+	defer syscall.Close(fd)
 	c, s := capture.UnmapAddrPort(client), capture.UnmapAddrPort(server)
-	uid, err := diagAsk(fd, c, s, c.Addr().Is4() && s.Addr().Is4(), 1)
+	o, err := diagAsk(fd, c, s, c.Addr().Is4() && s.Addr().Is4(), 1)
 	if errors.Is(err, errPeerNotFound) && c.Addr().Is4() && s.Addr().Is4() {
 		return diagAsk(fd, client, server, false, 2)
 	}
-	return uid, err
+	return o, err
 }
 
-func diagAsk(fd int, client, server netip.AddrPort, v4 bool, seq uint32) (int, error) {
+func diagAsk(fd int, client, server netip.AddrPort, v4 bool, seq uint32) (sockOwner, error) {
+	none := sockOwner{uid: -1}
 	req := make([]byte, nlmHdrLen+diagReqLen)
 	ne := binary.NativeEndian
 	ne.PutUint32(req[0:], uint32(len(req))) //nolint:gosec // G115: a fixed-size request
@@ -99,17 +117,17 @@ func diagAsk(fd int, client, server netip.AddrPort, v4 bool, seq uint32) (int, e
 	ne.PutUint32(id[40:], 0xffffffff) // INET_DIAG_NOCOOKIE
 	ne.PutUint32(id[44:], 0xffffffff)
 	if err := syscall.Sendto(fd, req, 0, &syscall.SockaddrNetlink{Family: syscall.AF_NETLINK}); err != nil {
-		return -1, err
+		return none, err
 	}
 	buf := make([]byte, 8192)
 	for {
 		n, _, err := syscall.Recvfrom(fd, buf, 0)
 		if err != nil {
-			return -1, err
+			return none, err
 		}
 		msgs, err := syscall.ParseNetlinkMessage(buf[:n])
 		if err != nil {
-			return -1, err
+			return none, err
 		}
 		for _, m := range msgs {
 			if m.Header.Seq != seq {
@@ -118,37 +136,37 @@ func diagAsk(fd int, client, server netip.AddrPort, v4 bool, seq uint32) (int, e
 			switch {
 			case m.Header.Type == nlmsgError:
 				if len(m.Data) < 4 {
-					return -1, errors.New("sock_diag: short error")
+					return none, errors.New("sock_diag: short error")
 				}
 				e := -int32(ne.Uint32(m.Data)) //nolint:gosec // G115: netlink's negative errno, bit for bit
 				if e == int32(syscall.ENOENT) {
-					return -1, errPeerNotFound
+					return none, errPeerNotFound
 				}
-				return -1, fmt.Errorf("sock_diag: %w", syscall.Errno(e)) //nolint:gosec // G115: netlink's errno; whatever its value, this returns an error
+				return none, fmt.Errorf("sock_diag: %w", syscall.Errno(e)) //nolint:gosec // G115: netlink's errno; whatever its value, this returns an error
 			case m.Header.Type == sockDiagByFamily && len(m.Data) >= diagMsgLen:
 				// The answer must be the socket asked about: an exact
 				// lookup that finds no connection may return a listener
 				// on the client's address and port instead.
 				if m.Data[1] == tcpListen || !bytes.Equal(m.Data[4:40], req[nlmHdrLen+8:nlmHdrLen+44]) {
-					return -1, errPeerNotFound
+					return none, errPeerNotFound
 				}
-				return diagMsgUID(m.Data)
+				return diagMsgOwner(m.Data)
 			}
 		}
 	}
 }
 
-// diagMsgUID reads struct inet_diag_msg. A socket with no inode is no
+// diagMsgOwner reads struct inet_diag_msg. A socket with no inode is no
 // process's: a request, a time-wait or FIN-WAIT-2 minisocket (which the
 // kernel reports as uid 0) or an orphan its process closed. Its client
 // is gone, so nothing vouches for it.
-func diagMsgUID(m []byte) (int, error) {
+func diagMsgOwner(m []byte) (sockOwner, error) {
 	ne := binary.NativeEndian
 	uid, inode := ne.Uint32(m[64:]), ne.Uint32(m[68:])
 	if inode == 0 {
-		return -1, errPeerNotFound
+		return sockOwner{uid: -1}, errPeerNotFound
 	}
-	return int(uid), nil
+	return sockOwner{int(uid), inode}, nil
 }
 
 func putDiagAddr(b []byte, a netip.Addr, v4 bool) {
@@ -181,7 +199,7 @@ func procUID(client, server netip.AddrPort) (int, error) {
 }
 
 // procTCPUID reads /proc/net/tcp's text for the socket from client to
-// server, under diagMsgUID's rule: no inode, nobody's.
+// server, under diagMsgOwner's rule: no inode, nobody's.
 func procTCPUID(procTCP string, client, server netip.AddrPort) (int, bool) {
 	c, s := capture.UnmapAddrPort(client), capture.UnmapAddrPort(server)
 	for line := range strings.SplitSeq(procTCP, "\n") {

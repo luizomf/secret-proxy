@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"crypto/subtle"
 	"encoding/binary"
 	"fmt"
@@ -26,14 +27,16 @@ import (
 
 // proc_info(2) calls and flavours, from <sys/proc_info.h>.
 const (
-	procInfoListPids   = 1 // PROC_INFO_CALL_LISTPIDS
-	procInfoPidInfo    = 2 // PROC_INFO_CALL_PIDINFO
-	procInfoPidFdInfo  = 3 // PROC_INFO_CALL_PIDFDINFO
-	procUIDOnly        = 4 // PROC_UID_ONLY
-	procPidListFds     = 1 // PROC_PIDLISTFDS
-	procPidFdSocket    = 3 // PROC_PIDFDSOCKETINFO
-	proxFdTypeSocket   = 2 // PROX_FDTYPE_SOCKET
-	sockInfoTCP        = 2 // SOCKINFO_TCP
+	procInfoListPids   = 1        // PROC_INFO_CALL_LISTPIDS
+	procInfoPidInfo    = 2        // PROC_INFO_CALL_PIDINFO
+	procInfoPidFdInfo  = 3        // PROC_INFO_CALL_PIDFDINFO
+	procUIDOnly        = 4        // PROC_UID_ONLY
+	procPidListFds     = 1        // PROC_PIDLISTFDS
+	procPidPathInfo    = 11       // PROC_PIDPATHINFO
+	procPidPathMax     = 4 * 1024 // PROC_PIDPATHINFO_MAXSIZE
+	procPidFdSocket    = 3        // PROC_PIDFDSOCKETINFO
+	proxFdTypeSocket   = 2        // PROX_FDTYPE_SOCKET
+	sockInfoTCP        = 2        // SOCKINFO_TCP
 	iniIPv4, iniIPv6   = 1, 2
 	socketFdInfoLen    = 792 // struct socket_fdinfo
 	sfiOffKind         = 256 // psi.soi_kind
@@ -65,13 +68,20 @@ func procInfo(call, pid, flavor int, arg uint64, buf []byte) (int, error) {
 // side of the connection (local address client, remote server), and
 // errPeerHidden otherwise.
 func peerUID(client, server netip.AddrPort) (int, error) {
-	uid := os.Getuid()
-	c, s := capture.UnmapAddrPort(client), capture.UnmapAddrPort(server)
+	if _, err := socketPID(clientSocket{local: client, remote: server}); err != nil {
+		return -1, err
+	}
+	return os.Getuid(), nil
+}
+
+// socketPID is the process of this user that holds the TCP socket c,
+// errPeerHidden when none does.
+func socketPID(c clientSocket) (int, error) {
 	buf := make([]byte, peerScanBufInitial)
 	var n int
 	for {
 		var err error
-		if n, err = procInfo(procInfoListPids, procUIDOnly, uid, 0, buf); err != nil {
+		if n, err = procInfo(procInfoListPids, procUIDOnly, os.Getuid(), 0, buf); err != nil {
 			return -1, fmt.Errorf("listing this user's processes: %w", err)
 		}
 		if n < len(buf) {
@@ -110,12 +120,26 @@ func peerUID(client, server netip.AddrPort) (int, error) {
 			if k, err := procInfo(procInfoPidFdInfo, int(pid), procPidFdSocket, uint64(fd), si); err != nil || k < socketFdInfoLen { //nolint:gosec // G115: a negative fd becomes an argument the kernel refuses
 				continue
 			}
-			if l, r, ok := sockInfoTCPAddrs(si); ok && l == c && r == s {
-				return uid, nil
+			if l, r, ok := sockInfoTCPAddrs(si); ok && c.is(l, r) {
+				return int(pid), nil
 			}
 		}
 	}
 	return -1, errPeerHidden
+}
+
+// socketProgram is the path of the program that holds the client socket c.
+func socketProgram(c clientSocket) (string, error) {
+	pid, err := socketPID(c)
+	if err != nil {
+		return "", err
+	}
+	buf := make([]byte, procPidPathMax)
+	if _, err := procInfo(procInfoPidInfo, pid, procPidPathInfo, 0, buf); err != nil {
+		return "", err
+	}
+	path, _, _ := bytes.Cut(buf, []byte{0})
+	return string(path), nil
 }
 
 // sockInfoTCPAddrs reads a TCP socket's local and remote address out of

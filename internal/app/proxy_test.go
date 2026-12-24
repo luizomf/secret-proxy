@@ -875,7 +875,7 @@ func TestCloseWaitsForOpenConnections(t *testing.T) {
 
 	// A line after Close is dropped, never a file reopened.
 	os.Remove(accessFile(e.proxyCA.Dir, "host"))
-	e.proxy.access.write(e.proxy.entry("", "GET", apiHost, "443").done(verdictPassthrough, 200, ""))
+	e.proxy.access.write(e.proxy.entry(t.Context(), "", "GET", apiHost, "443").done(verdictPassthrough, 200, ""))
 	if _, err := os.Stat(accessFile(e.proxyCA.Dir, "host")); err == nil {
 		t.Error("a write after Close reopened access.log")
 	}

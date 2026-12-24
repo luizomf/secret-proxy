@@ -15,21 +15,21 @@ func TestPeerLinux(t *testing.T) {
 	t.Run("dual-stack client", TestPeerUIDDualStack)
 	t.Run("dual-stack client, sock_diag alone", func(t *testing.T) {
 		client, server := dualStackPair(t)
-		if uid, err := diagUID(client, server); err != nil || uid != os.Getuid() {
-			t.Fatalf("diagUID = %d, %v; want %d", uid, err, os.Getuid())
+		if o, err := diagOwner(client, server); err != nil || o.uid != os.Getuid() {
+			t.Fatalf("diagOwner = %v, %v; want uid %d", o, err, os.Getuid())
 		}
 	})
 	t.Run("sock_diag", func(t *testing.T) {
 		for _, addr := range []string{"127.0.0.1:0", "[::1]:0"} {
 			_, srv := tcpPair(t, addr)
 			server, client := addrPorts(srv)
-			if uid, err := diagUID(client, server); err != nil || uid != os.Getuid() {
-				t.Errorf("%s: diagUID = %d, %v; want %d", addr, uid, err, os.Getuid())
+			if o, err := diagOwner(client, server); err != nil || o.uid != os.Getuid() {
+				t.Errorf("%s: diagOwner = %v, %v; want uid %d", addr, o, err, os.Getuid())
 			}
 			// Asked the other way round it names the proxy's own socket,
 			// not the client's: never a match for the question.
-			if uid, err := diagUID(netip.MustParseAddrPort("127.0.0.1:1"), server); err == nil {
-				t.Errorf("%s: a made-up client came back as uid %d", addr, uid)
+			if o, err := diagOwner(netip.MustParseAddrPort("127.0.0.1:1"), server); err == nil {
+				t.Errorf("%s: a made-up client came back as %v", addr, o)
 			}
 		}
 	})
@@ -41,8 +41,8 @@ func TestPeerLinux(t *testing.T) {
 		}
 		defer ln.Close()
 		other := ln.Addr().(*net.TCPAddr).AddrPort()
-		if uid, err := diagUID(other, netip.MustParseAddrPort("127.0.0.1:3128")); err == nil {
-			t.Errorf("a listener answered for a connection: uid %d", uid)
+		if o, err := diagOwner(other, netip.MustParseAddrPort("127.0.0.1:3128")); err == nil {
+			t.Errorf("a listener answered for a connection: %v", o)
 		}
 	})
 	t.Run("proc fallback", func(t *testing.T) {

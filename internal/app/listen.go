@@ -149,7 +149,7 @@ func (p *Proxy) listenSandbox(name, sock string) (*http.Server, error) {
 		return cfg.sandboxEntry(name).maxConns()
 	}
 	ln := &capListener{Listener: l, max: limit, full: func() {
-		p.access.write(p.entry(name, "CONNECT", "", "0").done(verdictBlocked, http.StatusServiceUnavailable, "sandbox connection limit"))
+		p.access.write(p.entry(context.Background(), name, "CONNECT", "", "0").done(verdictBlocked, http.StatusServiceUnavailable, "sandbox connection limit"))
 	}}
 	// The directory decides who reaches it; the container's user may be
 	// any uid.
