@@ -122,8 +122,9 @@ func (c *caller) release() {
 	c.open = false
 	for _, write := range c.held {
 		func() {
-			// No handler's recover is above this one: a bug in a write
-			// costs its line, never the proxy.
+			// No handler's recover is above this one. The access log's
+			// writes report their own panics (accessLog.recovered);
+			// whatever gets past that costs a line, never the proxy.
 			defer func() { _ = recover() }()
 			write(c.name, c.pid)
 		}()

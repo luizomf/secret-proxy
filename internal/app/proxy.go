@@ -714,6 +714,9 @@ func (p *Proxy) untrackHijacked(c net.Conn) {
 	p.closeMu.Unlock()
 }
 
+// flushWait is how long Close tries to store the rotated values left over.
+const flushWait = 5 * time.Second
+
 // Close stops the sandbox listeners, ends every tunnel and intercepted
 // connection, waits up to timeout for every handler to return, and closes
 // the access log: nothing writes into the state dir after it returns true.
@@ -741,7 +744,7 @@ func (p *Proxy) Close(timeout time.Duration) bool {
 		ok = false
 	}
 	// A handler past timeout may still hold a lock: wait for it briefly.
-	fctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	fctx, cancel := context.WithTimeout(context.Background(), flushWait)
 	defer cancel()
 	if !p.flushRotations(fctx) {
 		ok = false

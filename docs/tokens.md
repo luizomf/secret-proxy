@@ -245,7 +245,7 @@ servers revoke the whole login when the old one comes back. So, for
   flight (the shipped units allow 45), and a client that gives up doesn't
   cut one short. It exits 1 if a rotated value is still unstored. A
   LaunchAgent installed before that allowance stops sooner: `doctor` warns
-  about any unit that gives under 40 seconds, and `setup` rewrites it.
+  about any unit that gives under 40.5 seconds, and `setup` rewrites it.
 - Lost anyway when the server rotated and the proxy was killed outright
   (`kill -9`, power loss) before its answer arrived and was written: sign in
   again and `set` the value. Servers with a reuse grace period (Auth0's
