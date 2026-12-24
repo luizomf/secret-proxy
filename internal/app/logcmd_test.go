@@ -589,7 +589,11 @@ func TestLogOutputsNeverHoldSecrets(t *testing.T) {
 	if err := runLogCtx(ctx, e.proxyCA.Dir, []string{"-f", "-n", "1000"}, &fol, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	outs = append(outs, fol.String())
+	plain, screen, colored := watchOutputs(t, e.proxyCA.Dir)
+	outs = append(outs, fol.String(), plain, screen, colored)
+	if !strings.Contains(plain, "TEST_KEY") || !strings.Contains(screen, evilHost) {
+		t.Errorf("watch misses the traffic:\n%s\n%s", plain, screen)
+	}
 	if !strings.Contains(outs[1], evilHost) || !strings.Contains(outs[0], "swapped") {
 		t.Errorf("outputs miss the traffic:\n%s\n%s", outs[0], outs[1])
 	}

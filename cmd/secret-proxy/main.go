@@ -49,6 +49,8 @@ usage: secret-proxy [-state DIR] [-config FILE] <command>
   log          the access log: one line per connection or request, with
                its verdict; -f follows it, -summary sums it up per sandbox,
                -hints suggests allow entries ('log -h' for all)
+  watch        a live screen of it: which host got which key, how it went and
+               how long it took ('watch -h')
   bridge       inside a sandbox: serve its mounted socket on 127.0.0.1:3128,
                then run CMD ('bridge -h')
   agent-relay  for a sandbox: a filtered ssh-agent socket (list keys,
@@ -191,6 +193,7 @@ var commands = map[string]func(g globals, rest []string) error{
 	"check":         func(g globals, rest []string) error { return app.Check(g.state, g.cfgPath, rest) },
 	"env":           func(g globals, rest []string) error { return app.Env(g.state, g.cfgPath, rest) },
 	"log":           func(g globals, rest []string) error { return app.Log(g.state, rest, os.Stdout, os.Stderr) },
+	"watch":         func(g globals, rest []string) error { return app.Watch(g.state, rest, os.Stdout, os.Stderr) },
 	"bridge":        func(_ globals, rest []string) error { return app.Bridge(rest) },
 	"agent-relay":   func(_ globals, rest []string) error { return relay.RunAgent(rest) },
 	"gpg-relay":     func(_ globals, rest []string) error { return relay.RunGPG(rest) },

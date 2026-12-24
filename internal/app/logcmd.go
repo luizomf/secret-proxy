@@ -147,7 +147,7 @@ func settleLogOpts(o *logOpts) error {
 	switch o.verdict {
 	case "", verdictPassthrough, verdictSwapped, verdictBlocked, verdictFailed:
 	default:
-		return errors.New("log: -verdict is passthrough, swapped, blocked or failed")
+		return errors.New("-verdict is passthrough, swapped, blocked or failed")
 	}
 	if o.sandbox != "" && o.sandbox != "host" && !cli.IsSandboxName(o.sandbox) {
 		return errors.New("-sandbox: not a sandbox name (lowercase letters, digits, - and _)")
@@ -155,7 +155,7 @@ func settleLogOpts(o *logOpts) error {
 	if o.sinceText != "" {
 		var err error
 		if o.since, err = parseSince(o.sinceText); err != nil {
-			return errors.New("log: -since is a duration like 90m, 6h or 7d (0: all)")
+			return errors.New("-since is a duration like 90m, 6h or 7d (0: all)")
 		}
 		o.sinceSet = true
 	}
@@ -304,7 +304,7 @@ func readRecords(r io.Reader, name string, o logOpts, errOut io.Writer) ([]recor
 		}
 	}
 	if bad > 0 {
-		fmt.Fprintf(errOut, "secret-proxy log: %d lines in %s are not access-log JSON (skipped)\n", bad, name)
+		fmt.Fprintf(errOut, "secret-proxy: %d lines in %s are not access-log JSON (skipped)\n", bad, name)
 	}
 	if err := sc.Err(); err != nil {
 		return recs, fmt.Errorf("%s: %w (the lines after it were not read)", name, err)
@@ -485,6 +485,31 @@ func (t *tail) close() {
 	}
 }
 
+// reportBad says on errOut how many lines since the last call weren't
+// access-log JSON.
+func (t *tail) reportBad(errOut io.Writer) {
+	if t.bad > 0 {
+		fmt.Fprintf(errOut, "secret-proxy: %d lines in %s are not access-log JSON (skipped)\n", t.bad, t.path)
+		t.bad = 0
+	}
+}
+
+// pollTails adds a tail for each log file that has appeared and returns
+// the lines all of them gained since the last call, in time order.
+func pollTails(tails map[string]*tail, o logOpts) []record {
+	for _, base := range logBases(o.state, o.sandbox) {
+		if tails[base] == nil {
+			tails[base] = &tail{path: base} // new: read from its start
+		}
+	}
+	var got []record
+	for _, t := range tails {
+		got = append(got, t.read(o)...)
+	}
+	slices.SortStableFunc(got, func(x, y record) int { return x.a.Time.Compare(y.a.Time) })
+	return got
+}
+
 // followLogs prints the last N matching lines, then each new one, until
 // ctx ends. New sandbox files are picked up as they appear.
 func followLogs(ctx context.Context, o logOpts) error {
@@ -532,20 +557,10 @@ func followLogs(ctx context.Context, o logOpts) error {
 			return nil
 		case <-tick.C:
 		}
-		for _, base := range logBases(o.state, o.sandbox) {
-			if tails[base] == nil {
-				tails[base] = &tail{path: base} // new: read from its start
-			}
-		}
-		var got []record
+		got := pollTails(tails, o)
 		for _, t := range tails {
-			got = append(got, t.read(o)...)
-			if t.bad > 0 {
-				fmt.Fprintf(o.errOut, "secret-proxy log: %d lines in %s are not access-log JSON (skipped)\n", t.bad, t.path)
-				t.bad = 0
-			}
+			t.reportBad(o.errOut)
 		}
-		slices.SortStableFunc(got, func(x, y record) int { return x.a.Time.Compare(y.a.Time) })
 		emit(got)
 	}
 }

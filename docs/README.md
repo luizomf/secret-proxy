@@ -18,7 +18,7 @@ New here? Start with the [guide](GUIDE.md).
 | [Databases](databases.md)           | Postgres, MySQL and MariaDB, Redis, MongoDB, LDAP, SQL Server |
 | [Message brokers](brokers.md)       | RabbitMQ (AMQP 0-9-1), MQTT, Kafka |
 | [Host capture](capture.md)          | Every program of your user through the proxy, Linux and macOS |
-| [Logs](logs.md)                     | The proxy's log, the access log, `log -f`, `-summary`, `-hints` |
+| [Logs](logs.md)                     | The proxy's log, the access log, `watch`, `log -f`, `-summary`, `-hints` |
 | [Tests and status](testing.md)      | What the tests and rigs prove, benchmarks, where it has run |
 | [Limits](limits.md)                 | What no proxy can carry, what it can't stop, accepted risks |
 | [Security policy](../SECURITY.md)   | How to report a vulnerability |

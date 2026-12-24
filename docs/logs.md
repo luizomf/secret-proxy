@@ -131,3 +131,64 @@ An internal entry lets the name reach whatever address its DNS gives, loopback i
 
 Summaries and hints are built from the access log alone, so they hold
 nothing it doesn't: no header, body, path, query or value.
+
+## Watch
+
+`secret-proxy watch` is the access log as a live screen, to leave open in
+a terminal pane: which host was called, with which key (its name), how it
+went and how long it took. `q` or Ctrl+C leaves.
+
+```text
+secret-proxy since 12-22 21:23        ▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▁▁▅▂▁▂█▁ peak 32/min
+● 91 key  ○ 9 no key  ┄ 15 tunnel  ! 3 failed  ✗ 1 blocked
+────────────────────────────────────────────────────────────────────────────────
+21:03:02 ○ example.com                 no key                   200   80ms
+21:08:02 ○ example.com                 no key                   200   80ms
+21:13:02 ○ example.com                 no key                   200   80ms
+21:15:32 ● api.github.com              GH_TOKEN                 200  271ms   ×60
+21:18:44 ┄ registry.npmjs.org          tunnel, 2 open                 open   ×15
+21:19:37 ✗ site-bot > pypi.org         not on the sandbox's a…  403    0ms
+21:21:33 ● [id].r2.storage.example     R2_ACCESS_KEY_ID+R2_SE…  200  174ms    ×2
+21:22:32 ! wiki.home.arpa:8443         connection refused       502    9ms    ×3
+21:22:55 ● api.github.com              GH_TOKEN                 200  239ms   ×28
+21:22:59 ● site-bot > …i.acme.example  ACME_API_KEY             401  120ms
+keys  ACME_API_KEY ×1  GH_TOKEN ×88  R2_ACCESS_KEY_ID ×2  +1
+```
+
+| Mark | The call |
+|------|----------|
+| `●`  | a key went out: a placeholder was swapped for its value |
+| `○`  | intercepted, no key in it |
+| `┄`  | a tunnel: the proxy never saw inside |
+| `!`  | failed: the proxy tried and couldn't |
+| `✗`  | the proxy refused it |
+
+- The same call again within a minute stays one row, moved to the end with
+  a count. A status in color came from the server (or from the proxy, on
+  a `!` or `✗` row). `(check)` is a request with a check id, which
+  `secret-proxy check` and `doctor` send (any client can); `check, no key`
+  is their second one, without the key, where a `401` is the right answer.
+- A tunnel shows `open`, then how long it lasted. One cut short by the
+  proxy being killed stays `open`: the log has no end for it. A database
+  session a relay cut gets a `!` row of its own, with the reason.
+- A `+` after a count (`✗ 100+ blocked`): the proxy left refused or
+  failed lines out of the log (its limit is above), so there were more.
+- A sandbox's calls read `NAME > host`. The host's own programs all log as
+  `host`, so the screen can't say which of them called.
+- `-since` (default `1h`) is how far back the first screen looks, at most
+  the last MiB of each log and of its newest older file. `since` at the top
+  is where the counts really start. `-sandbox` and `-verdict` filter as in `log`.
+- Piped (or with `TERM=dumb`) it prints the last 50 lines, then each new
+  one, plain (a tunnel has two: open, closed);
+  `NO_COLOR` keeps the screen and drops the color. Under 72 columns a row
+  takes two lines.
+
+It reads the files the proxy already writes, twice a second, and draws
+only what changed; the proxy doesn't know it is there. What it shows is
+the access log's, so no header, body, path, query or value, and less than
+that where a name itself may tell: a part of a host name that looks like
+an id or a token (an account's own host, a webhook's) shows as `[id]`.
+That is a guess by its shape, so a short or wordy one still shows, and
+so do your internal names and addresses: mind them before you share the
+screen.
+`secret-proxy log` has every name whole.
