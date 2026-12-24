@@ -200,6 +200,22 @@ func TestAccessLogHeldLines(t *testing.T) {
 	}
 }
 
+// A lookup that never ends costs a stop no line, and a write that breaks
+// only its own.
+func TestCallerHeldToTheEnd(t *testing.T) {
+	hang := make(chan struct{})
+	defer close(hang)
+	c := startCaller(func() (string, error) { <-hang; return "", nil })
+	l := newAccessLog(t.TempDir(), slog.New(slog.DiscardHandler))
+	c.whenKnown(func(string) { panic("a bug in the write") })
+	l.write(&access{Sandbox: "host", start: time.Now(), caller: c})
+	l.stop()
+	b, err := os.ReadFile(accessFile(l.dir, "host"))
+	if err != nil || !strings.Contains(string(b), `"program":"unknown"`) {
+		t.Errorf("the line is lost: %q, %v", b, err)
+	}
+}
+
 // A flood of connections leaves a bounded queue behind.
 func TestCallerQueueBounded(t *testing.T) {
 	hang := make(chan struct{})

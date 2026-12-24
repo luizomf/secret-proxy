@@ -486,7 +486,8 @@ func (l *accessLog) stop() {
 	if l == nil {
 		return
 	}
-	for end := time.Now().Add(callerWait); l.held.Load() > 0 && time.Now().Before(end); {
+	// Twice, so a line held to the very end is still written.
+	for end := time.Now().Add(2 * callerWait); l.held.Load() > 0 && time.Now().Before(end); {
 		time.Sleep(time.Millisecond)
 	}
 	l.mu.Lock()

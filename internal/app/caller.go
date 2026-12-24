@@ -119,7 +119,12 @@ func (c *caller) release() {
 	defer c.mu.Unlock()
 	c.open = false
 	for _, write := range c.held {
-		write(c.name)
+		func() {
+			// No handler's recover is above this one: a bug in a write
+			// costs its line, never the proxy.
+			defer func() { _ = recover() }()
+			write(c.name)
+		}()
 	}
 	c.held = nil
 }
