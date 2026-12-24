@@ -492,6 +492,11 @@ func (s *scanner) headers(revs ...string) error {
 	for _, oid := range oids {
 		head, _, _ := bytes.Cut(raw[oid], []byte("\n\n"))
 		lines := bytes.Split(head, []byte("\n"))
+		// git log gives the author and committer; of two, only the last.
+		once := func(key string) bool {
+			return bytes.Count(append([]byte("\n"), head...), []byte("\n"+key+" ")) == 1
+		}
+		keys := make([][]byte, len(lines))
 		var key string
 		var merged [][]byte
 		for i, l := range lines {
@@ -499,25 +504,28 @@ func (s *scanner) headers(revs ...string) error {
 			// their places: a hit's number is cat-file's.
 			v, more := bytes.CutPrefix(l, []byte(" "))
 			if !more {
-				k, first, _ := bytes.Cut(l, []byte(" "))
-				key, v = string(k), first
-				if key == "mergetag" {
+				keys[i], v, _ = bytes.Cut(l, []byte(" "))
+				if key = string(keys[i]); key == "mergetag" {
 					merged = append(merged, nil)
 				}
 			}
-			lines[i] = nil
-			switch key {
-			case "tree", "parent", "author", "committer": // ids, and the names git log gave
-			case "mergetag":
+			lines[i] = v
+			switch {
+			case key == "mergetag":
 				last := len(merged) - 1
 				merged[last] = append(append(merged[last], v...), '\n')
-			default:
-				lines[i] = v
+				lines[i] = nil
+			case more:
+			case (key == "tree" || key == "parent") && len(v) == len(oid) && len(bytes.Trim(v, "0123456789abcdef")) == 0,
+				(key == "author" || key == "committer") && once(key):
+				lines[i] = nil
 			}
 		}
-		s.scan(fmt.Sprintf("commit %.12s headers (git cat-file commit %.12s)", oid, oid), bytes.Join(lines, []byte("\n")))
+		label := fmt.Sprintf("commit %.12s headers (git cat-file commit %.12s)", oid, oid)
+		s.scan(label+" key", bytes.Join(keys, []byte("\n")))
+		s.scan(label, bytes.Join(lines, []byte("\n")))
 		for _, tag := range merged {
-			if _, err := s.tagText(fmt.Sprintf("commit %.12s mergetag (git cat-file commit %.12s)", oid, oid), tag); err != nil {
+			if _, err := s.tagText(fmt.Sprintf("commit %.12s mergetag (the tag inside git cat-file commit %.12s)", oid, oid), tag); err != nil {
 				return err
 			}
 		}

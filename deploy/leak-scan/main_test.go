@@ -342,6 +342,14 @@ func TestTaggedObjectsAndMergedTags(t *testing.T) {
 			w.t.Fatal("git embedded no tag")
 		}
 	}
+	// odd is HEAD's commit with its headers edited, on a branch.
+	odd := func(edit func(head string) string) func(w *world) string {
+		return func(w *world) string {
+			head, msg, _ := strings.Cut(w.git(w.repo, "cat-file", "commit", "HEAD"), "\n\n")
+			w.git(w.repo, "update-ref", "refs/heads/odd", object(w, edit(head)+"\n\n"+msg, "hash-object", "-w", "--literally", "-t", "commit", "--stdin"))
+			return "odd"
+		}
+	}
 	for _, c := range []struct {
 		name  string
 		setup func(w *world) string // the ref to push
@@ -391,13 +399,14 @@ func TestTaggedObjectsAndMergedTags(t *testing.T) {
 		{"merged tag's message", func(w *world) string { merged(w, "Test", "v0", "thanks to zorblax"); return "main" }, " mergetag "},
 		{"merged tag's name", func(w *world) string { merged(w, "Test", "zorblax", "thanks"); return "main" }, " mergetag "},
 		{"merged tag's tagger", func(w *world) string { merged(w, "zorblax", "v0", "thanks"); return "main" }, " mergetag "},
-		{"a header git doesn't know", func(w *world) string {
-			raw := w.git(w.repo, "cat-file", "commit", "HEAD")
-			head, msg, _ := strings.Cut(raw, "\n\n")
-			c := object(w, head+"\nx-note fine\n zorblax\n\n"+msg, "hash-object", "-w", "-t", "commit", "--stdin")
-			w.git(w.repo, "update-ref", "refs/heads/odd", c)
-			return "odd"
-		}, " headers "},
+		{"clean odd header", odd(func(h string) string { return h + "\nx-note fine\n more" }), ""},
+		{"a header git doesn't know", odd(func(h string) string { return h + "\nx-note fine\n zorblax" }), " headers "},
+		{"a header's key", odd(func(h string) string { return h + "\nzorblax 1" }), " key:"},
+		{"a line under the committer", odd(func(h string) string { return h + "\n zorblax" }), " headers "},
+		{"a second parent that is no id", odd(func(h string) string { return h + "\nparent zorblax" }), " headers "},
+		{"the first of two authors", odd(func(h string) string {
+			return strings.Replace(h, "\nauthor ", "\nauthor by zorblax <a@example.org> 1 +0000\nauthor ", 1)
+		}), " headers "},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w := newWorld(t)
