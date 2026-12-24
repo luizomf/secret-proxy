@@ -22,7 +22,7 @@ const watchUsage = `usage: secret-proxy watch [-sandbox NAME] [-verdict V] [-sin
 
 A live screen of the access logs, to leave open in a terminal pane: which
 host was called, with which key (its name, never its value), how it went
-and how long it took. q or Ctrl+C leaves.
+and how long it took. q or Ctrl+C leaves (Ctrl+Z does nothing).
 
   ●  a key went out     ○  read by the proxy, no key in it
   ┄  tunnel, unread     !  failed     ✗  refused by the proxy
@@ -33,10 +33,10 @@ sandbox's calls read "NAME > host"; your own programs' show the host alone.
   -verdict   passthrough, swapped, blocked or failed
   -since     how far back the first screen looks (default 1h)
 
-Piped, it prints the last 50 lines, then each new one, plain. It only reads the access logs,
-which hold no path, query, header or body, and it hides the part of a
-host name that looks like an id or a token ([id]); 'secret-proxy log'
-shows the name whole.`
+Piped, it prints the last 50 lines, then each new one, plain. It only
+reads the access logs, which hold no path, query, header or body, and it
+hides the part of a host name that looks like an id or a token ([id]);
+'secret-proxy log' shows the name whole.`
 
 // watchTail is how much of each log file's end the first screen reads: a
 // few thousand calls, whatever size the file may grow to.

@@ -121,7 +121,7 @@ func (m *watchModel) addOne(a access) {
 	m.counts[k.kind]++
 	if a.Event == "close" {
 		row.status = 0 // a session's 200 says it began well, not how it ended
-		return         // and the call was counted when it opened
+		return         // counted as failed too, but it is no new call for the chart
 	}
 	if m.minutes == nil {
 		m.minutes = map[int64]int{}
@@ -569,7 +569,7 @@ func (m *watchModel) rowLines(r *watchRow, w int, now time.Time) [][]span {
 	if r.check != "" {
 		hostSGR, more = sgrDim, r.check
 	}
-	if r.check == " (check, no key)" && r.kind == kindNoKey {
+	if r.check == " (check, no key)" && r.kind == kindNoKey && r.detail == "" {
 		detail, more = "check, no key", ""
 	}
 	if r.batch == m.batch {

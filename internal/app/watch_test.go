@@ -99,6 +99,8 @@ func TestWatchRows(t *testing.T) {
 	keyless := access{Time: at(-8), Sandbox: "host", Method: "GET", Host: "api.acme.example:443", Verdict: verdictPassthrough, Status: 401, Check: "x", CheckKeyless: true}
 	keylessTaken := keyless
 	keylessTaken.Status = 200
+	keylessCut := keylessTaken
+	keylessCut.Reason = reasonCutOff
 	sandboxed := swappedAt(at(-1), "api.acme.example:443", 200, "ACME_API_KEY")
 	sandboxed.Sandbox = "site-bot"
 	cases := []struct {
@@ -126,6 +128,11 @@ func TestWatchRows(t *testing.T) {
 			"check's request without the key shows, let in or not",
 			watchRecs(keyless, keylessTaken),
 			[]string{"○ api.acme.example check, no key 401 0ms", "○ api.acme.example check, no key 200 0ms"},
+		},
+		{
+			"a reason shows on check's request without the key too",
+			watchRecs(keylessCut),
+			[]string{"○ api.acme.example response cut off (check, no key) 200 0ms"},
 		},
 		{
 			"a session cut by the relay closes, and a row says why",

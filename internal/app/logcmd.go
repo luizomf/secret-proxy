@@ -304,7 +304,7 @@ func readRecords(r io.Reader, name string, o logOpts, errOut io.Writer) ([]recor
 		}
 	}
 	if bad > 0 {
-		fmt.Fprintf(errOut, "secret-proxy log: %d lines in %s are not access-log JSON (skipped)\n", bad, name)
+		fmt.Fprintf(errOut, "secret-proxy: %d lines in %s are not access-log JSON (skipped)\n", bad, name)
 	}
 	if err := sc.Err(); err != nil {
 		return recs, fmt.Errorf("%s: %w (the lines after it were not read)", name, err)
