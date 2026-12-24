@@ -25,7 +25,7 @@ branch. Install and setup: [docs/GUIDE.md](docs/GUIDE.md); every test layer:
 | `internal/hostname`, `internal/tunnel` | the config's host-name rules; a raw TCP tunnel and its ClientHello peek, shared by the proxy and the catcher |
 | `internal/relay` | agent-relay and gpg-relay: commands of their own that never run the proxy; also the relay log and private-socket setup every relay shares, the mail relays included |
 | `internal/cli` | what every command's command line shares: flag parsing, comma lists, the usage error main exits 2 for, the sandbox-name rule |
-| `deploy/` | rigs against real servers, the Keychain helper, `leak-scan`, `lintgate` |
+| `deploy/` | rigs against real servers, the Keychain helper, `leak-scan`, `lintgate`, `test-race` and the `side-by-side` it runs on |
 | `demo/` | the README's gif and what records it: a throwaway proxy, two fake sites and a thief, in a container with no network |
 
 Imports: cmd → app, capture, relay, cli; app → capture, relay, store, ca,

@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Every test, with the race detector. internal/app holds 850 of them and one
+# process ran them one by one for minutes, mostly waiting, so it goes in parts
+# by first letter, each a process of its own (about as long as each other on
+# 2026-12-24). The last part is whatever the others don't name: a new test
+# always lands in exactly one.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export CGO_ENABLED=1 # -race needs cgo; some Go builds (Homebrew on Linux) default it off
+app=$(go list ./internal/app)
+others=$(go list ./... | grep -vxF "$app" | tr '\n' ' ')
+test='go test -race -count=1 -timeout 25m' # a part takes a minute on 4 cores; go's default is 10
+named=() list="others: $test $others"
+for letters in ABQ CLM D EFG HIJKNOP S; do
+  named+=("$letters")
+  list="$list
+app-$letters: $test -run '^Test[$letters]' ./internal/app"
+done
+list="$list
+app-rest: $test -skip '^Test[$(IFS=; echo "${named[*]}")]' ./internal/app"
+cores=$(getconf _NPROCESSORS_ONLN)
+deploy/side-by-side "$((cores > 2 ? cores : 2))" <<<"$list"

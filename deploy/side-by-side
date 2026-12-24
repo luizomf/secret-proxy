@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# side-by-side [N]: runs the commands on standard input, one "name: command"
+# per line, N at a time (default: all at once), and prints each one's output
+# whole, in the list's order, so two never mix. Exit 1 if any failed; the last
+# line names them.
+set -uo pipefail
+set -m # each command leads a process group, so a ^C here ends all it started
+tmp=$(mktemp -d) || exit 1
+names=() pids=()
+stop() {
+  local p
+  for p in ${pids[@]+"${pids[@]}"}; do kill -TERM -- "-$p" 2>/dev/null; done
+  rm -rf "$tmp"
+}
+trap stop EXIT
+trap 'exit 130' INT TERM HUP
+if [ -n "${1:-}" ]; then
+  mkfifo "$tmp/slots" && exec 3<>"$tmp/slots" || exit 1
+  for ((i = 0; i < $1; i++)); do echo >&3; done
+fi
+while IFS= read -r line; do
+  [ -n "$line" ] || continue
+  i=${#names[@]}
+  names+=("${line%%: *}")
+  {
+    [ -z "${1:-}" ] || read -r -u 3 _
+    SECONDS=0
+    bash -c "${line#*: }" </dev/null >"$tmp/$i.out" 2>&1 3>&-
+    rc=$?
+    echo "$SECONDS" >"$tmp/$i.secs"
+    [ -z "${1:-}" ] || echo >&3
+    exit "$rc"
+  } &
+  pids+=($!)
+done
+[ "${#names[@]}" -gt 0 ] || { echo "side-by-side: nothing to run" >&2; exit 2; }
+failed=
+for i in "${!names[@]}"; do
+  wait "${pids[$i]}" || failed="$failed ${names[$i]}"
+  echo "== ${names[$i]} ($(cat "$tmp/$i.secs" 2>/dev/null) s)"
+  cat "$tmp/$i.out"
+done
+pids=()
+[ -z "$failed" ] || { echo "FAILED:$failed"; exit 1; }

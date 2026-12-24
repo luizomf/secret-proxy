@@ -18,12 +18,10 @@ check:
     for a in amd64 arm64; do GOOS=linux GOARCH=$a go vet ./... || exit 1; GOOS=darwin GOARCH=$a go vet ./... || exit 1; GOOS=darwin GOARCH=$a go vet -tags capturemac ./... || exit 1; done  # every arch `build` and `build-capture-mac` ship (a change once broke linux/amd64 alone)
     GOOS=darwin go vet -tags capturemac ./...  # macOS capture's gated build
     go run ./deploy/lintgate  # golangci-lint (.golangci.yml) for macOS, Linux and capturemac: no issue past deploy/lintgate/baseline.txt
-    CGO_ENABLED=1 go test -race -count=1 -timeout 25m ./...  # -race needs cgo; some Go builds (Homebrew on Linux) default it off; internal/app takes about 6 min on 4 cores, too near go's 10 min default
-    if test "$(uname)" = Darwin; then just check-linux; fi  # every test on Linux too, in a container
-    just rig  # real third-party servers behind the proxy, in Docker
-    if test "$(uname)" = Darwin; then go test -tags capturemac -count=1 -run 'Capture|PF|PCB|Natlook|Supervisor|TooMany|OriginalDst|CheckRoot' ./internal/capture ./internal/app; fi
+    ! printf '%s\n' 'a: false' 'b: true' | deploy/side-by-side >/dev/null || { echo "side-by-side lets a failure pass: no test below would count"; exit 1; }
+    just check-tests
     if test "$(uname)" = Darwin; then clang -Wall -Wextra -Werror -Wno-deprecated-declarations -fsyntax-only deploy/keychain-helper/secret-proxy-keychain.c; fi
-    bash -n deploy/export-public && bash -n deploy/keychain-helper/mac-sign && bash -n deploy/capture-rig/rig.sh && bash -n deploy/capture-rig-macos/rig.sh && bash -n deploy/sigv4-rig/rig.sh && bash -n deploy/db-rig/rig.sh && bash -n deploy/db-rig/ldap-mssql.sh && bash -n deploy/mq-rig/rig.sh
+    bash -n deploy/side-by-side && bash -n deploy/test-race && bash -n deploy/export-public && bash -n deploy/keychain-helper/mac-sign && bash -n deploy/capture-rig/rig.sh && bash -n deploy/capture-rig-macos/rig.sh && bash -n deploy/sigv4-rig/rig.sh && bash -n deploy/db-rig/rig.sh && bash -n deploy/db-rig/ldap-mssql.sh && bash -n deploy/mq-rig/rig.sh
     for f in deploy/token-rig/*.sh; do bash -n "$f" || exit 1; done
     sh -n demo/record.sh
     ! grep -rn 'ec_paramgen_curve' deploy internal/app/testdata | grep -v 'ec_param_enc:named_curve' || { echo "an EC key without -pkeyopt ec_param_enc:named_curve: macOS LibreSSL then writes explicit parameters Go refuses"; exit 1; }
@@ -32,8 +30,21 @@ check:
     ! grep -rnIE '(gh[pousr]_|github_pat_|glpat-|xox[bp]-|sk-proj-|sk-ant-[a-z0-9]+-|hf_|npm_|[sr]k_(live|test)_|SG\.|AKIA|[?&]sig=)[A-Za-z0-9%_-]{14,}' cmd deploy docs examples internal | grep -vi proxymanaged || { echo "a made-up key written whole: GitHub's push protection may refuse the push; write it in two pieces (\"ghp_\" + \"...\")"; exit 1; }
     ! grep -n '^bad()' deploy/*/*.sh | grep -v 'return 0; }$' || { echo "a rig's bad() that doesn't end in return 0: 'cond && bad X || ok Y' then counts a pass along with the failure"; exit 1; }
     cd deploy/token-rig/slowrelay && gofmt -l . | (! grep .) && go vet .  # its own module: ./... skips it
-    if command -v shellcheck >/dev/null; then shellcheck -S warning deploy/export-public deploy/keychain-helper/mac-sign deploy/capture-rig/rig.sh deploy/capture-rig-macos/rig.sh deploy/sigv4-rig/rig.sh deploy/db-rig/rig.sh deploy/db-rig/ldap-mssql.sh deploy/mq-rig/rig.sh deploy/token-rig/*.sh internal/app/testdata/rig/*/*.sh demo/record.sh; fi
+    if command -v shellcheck >/dev/null; then shellcheck -S warning deploy/side-by-side deploy/test-race deploy/export-public deploy/keychain-helper/mac-sign deploy/capture-rig/rig.sh deploy/capture-rig-macos/rig.sh deploy/sigv4-rig/rig.sh deploy/db-rig/rig.sh deploy/db-rig/ldap-mssql.sh deploy/mq-rig/rig.sh deploy/token-rig/*.sh internal/app/testdata/rig/*/*.sh demo/record.sh; fi
     go run ./deploy/leak-scan -remind  # SKIPPED again at the end, where it's seen
+
+# The rig (real third-party servers behind the proxy, in Docker) goes beside
+# the tests; on a Mac those are also every test on Linux, in a container, and
+# the gated capture's, one after the other: each fills the cores by itself.
+# every test (part of check)
+check-tests:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tests=deploy/test-race
+    if test "$(uname)" = Darwin; then
+      tests="$tests && just check-linux && go test -tags capturemac -count=1 -run 'Capture|PF|PCB|Natlook|Supervisor|TooMany|OriginalDst|CheckRoot' ./internal/capture ./internal/app"
+    fi
+    printf '%s\n' "tests: $tests" "rig: just rig" | deploy/side-by-side
 
 # gofumpt and goimports over the tree, as check wants it
 fmt:
@@ -139,7 +150,7 @@ check-linux:
     docker run --rm "${caches[@]}" "$img" chown "$(id -u):$(id -g)" /cache/build /cache/mod  # new volumes are root's
     out=$(docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e GOCACHE=/cache/build -e GOMODCACHE=/cache/mod -e GOTOOLCHAIN=local \
       -v "$PWD:/src:ro" "${caches[@]}" -w /src "$img" \
-      go test -race -count=1 -timeout 25m ./... 2>&1) || { echo "$out"; exit 1; }
+      deploy/test-race 2>&1) || { echo "$out"; exit 1; }
     echo "$out"
     # As root, once: another user's connection, for real (peer.go)
     out=$(docker run --rm -e HOME=/tmp -e GOCACHE=/cache/build -e GOMODCACHE=/cache/mod -e GOTOOLCHAIN=local \
@@ -158,7 +169,11 @@ rig:
     if test "${SKIP_RIG:-}" = 1; then echo "rig: SKIPPED (SKIP_RIG=1): the third-party servers did not run"; exit 0; fi
     docker info >/dev/null 2>&1 || { echo "rig: Docker isn't answering: start it; SKIP_RIG=1 skips the rig knowingly"; exit 1; }
     echo "rig: running (a first run pulls and builds images for minutes)"
-    out=$(SECRET_PROXY_RIG=1 go test -count=1 -timeout 20m -v -run '^TestRig' ./internal/app 2>&1) || { echo "$out"; exit 1; }
+    # TestRigTOTPGitea waits a minute for codes to change, so it goes beside
+    # the others, with a rig of its own; under another name it joins them.
+    rig='SECRET_PROXY_RIG=1 go test -count=1 -timeout 20m -v'
+    totp='^TestRigTOTPGitea$'
+    out=$(printf '%s\n' "rig: $rig -run '^TestRig' -skip '$totp' ./internal/app" "rig-totp: $rig -run '$totp' ./internal/app" | deploy/side-by-side 2>&1) || { echo "$out"; exit 1; }
     if grep -q -- '--- SKIP' <<<"$out"; then echo "$out" | grep -A2 -- '--- SKIP'; echo "rig: a test skipped"; exit 1; fi
     if ! grep -q -- '--- PASS: TestRig' <<<"$out"; then echo "$out"; echo "rig: no rig test ran"; exit 1; fi
     echo "$out" | grep -E '^(--- |ok|PASS)' || true
