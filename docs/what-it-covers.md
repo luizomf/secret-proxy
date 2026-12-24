@@ -96,7 +96,8 @@ Part of the [secret-proxy docs](README.md).
 - No stored value means `503`, never a request sent on without the key.
 - Other users on the machine can't spend your keys: the proxy serves only
   your user's processes and, on Linux, root's.
-- No command prints a value. The access log records every use, never the
+- No command prints a value. The access log records every use
+  and which program or sandbox made it ([logs](logs.md)), never the
   value.
 - Keys live in the macOS Keychain (or `keychain-acl`, which `security -w`
   can't print), `systemd-creds` (encrypted for your user), or plain

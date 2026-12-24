@@ -164,12 +164,15 @@ func (p *Proxy) peerAllowed(w http.ResponseWriter, r *http.Request) bool {
 			v.stale = true
 			v.why = "this looks like host capture's catcher without a valid token: it predates this proxy, or its supervisor couldn't write the token (its log says). Update it: sudo secret-proxy capture on"
 		}
-		if v.ok {
-			s := clientSocket{local: client, remote: ta.AddrPort()}
-			if c, ok := capturedSocket(r); ok {
-				s = c // not the catcher, which is who dialed the proxy
-			}
-			v.caller = findCaller(s)
+		if !v.ok {
+			return
+		}
+		s, viaCatcher := capturedSocket(r)
+		switch {
+		case viaCatcher && !p.isOwn(s.local): // the proxy's own leave no line
+			v.caller = findCaller(s) // not the catcher, which is who dialed the proxy
+		case !viaCatcher && v.uid >= 0: // -1: another machine's
+			v.caller = findCaller(clientSocket{local: client, remote: ta.AddrPort()})
 		}
 	})
 	if v.ok {

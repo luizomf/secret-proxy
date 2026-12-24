@@ -1,12 +1,16 @@
 package app
 
 import (
+	"encoding/json"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -115,9 +119,7 @@ func TestCallerOtherProgram(t *testing.T) {
 	}
 	defer c.Close()
 	settled := func(s clientSocket) string {
-		cl := findCaller(s)
-		<-cl.done
-		return cl.program()
+		return nameOf(findCaller(s))
 	}
 	server, client := addrPorts(c)
 	if got := settled(clientSocket{local: client, remote: server}); got != "widget" {
@@ -140,19 +142,77 @@ func TestCallerOtherProgram(t *testing.T) {
 	}
 }
 
-// No answer, or none in time, is "unknown": a line never waits long.
+// nameOf is c's name once settled.
+func nameOf(c *caller) string {
+	got := make(chan string, 1)
+	c.whenKnown(func(program string) { got <- program })
+	return <-got
+}
+
+// No answer, or none in time, is "unknown".
 func TestCallerUnknown(t *testing.T) {
 	cl, srv := tcpPair(t, "127.0.0.1:0")
 	cl.Close()
 	_, _ = srv.Read(make([]byte, 1)) // the FIN is in
 	server, client := addrPorts(srv)
-	gone := findCaller(clientSocket{local: client, remote: server})
-	<-gone.done
-	bug := startCaller(func() (string, error) { panic("a bug in the lookup") })
-	<-bug.done
-	for name, c := range map[string]*caller{"none": nil, "gone": gone, "bug": bug, "slow": {done: make(chan struct{})}} {
-		if got := c.program(); got != callerUnknown {
+	hang := make(chan struct{})
+	defer close(hang)
+	for name, c := range map[string]*caller{
+		"none": nil,
+		"gone": findCaller(clientSocket{local: client, remote: server}),
+		"bug":  startCaller(func() (string, error) { panic("a bug in the lookup") }),
+		"slow": startCaller(func() (string, error) { <-hang; return "/bin/late", nil }),
+	} {
+		if got := nameOf(c); got != callerUnknown {
 			t.Errorf("%s: %q", name, got)
+		}
+	}
+}
+
+// A slow lookup holds the lines, in order, and never the call that wrote
+// them; a stop meanwhile loses none.
+func TestAccessLogHeldLines(t *testing.T) {
+	dir := t.TempDir()
+	l := newAccessLog(dir, slog.New(slog.DiscardHandler))
+	found := make(chan struct{})
+	a := &access{Sandbox: "host", start: time.Now(), caller: startCaller(func() (string, error) { <-found; return "/bin/tool", nil })}
+	for _, event := range []string{"open", "close"} {
+		a.Event = event
+		l.write(a)
+	}
+	if b, _ := os.ReadFile(accessFile(dir, "host")); len(b) > 0 {
+		t.Fatalf("written before the name was known: %s", b)
+	}
+	time.AfterFunc(20*time.Millisecond, func() { close(found) })
+	l.stop()
+	b, err := os.ReadFile(accessFile(dir, "host"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for line := range strings.Lines(string(b)) {
+		var x access
+		must(t, json.Unmarshal([]byte(line), &x))
+		got = append(got, x.Program+" "+x.Event)
+	}
+	if want := []string{"tool open", "tool close"}; !slices.Equal(got, want) {
+		t.Errorf("lines %q, want %q", got, want)
+	}
+}
+
+// A flood of connections leaves a bounded queue behind.
+func TestCallerQueueBounded(t *testing.T) {
+	hang := make(chan struct{})
+	for range 10 * callerQueueMax {
+		startCaller(func() (string, error) { <-hang; return "", nil })
+	}
+	if n := callerQueued.Load(); n > callerQueueMax {
+		t.Errorf("%d lookups queued, want at most %d", n, callerQueueMax)
+	}
+	close(hang)
+	for end := time.Now().Add(5 * time.Second); callerQueued.Load() > 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the queue didn't drain")
 		}
 	}
 }

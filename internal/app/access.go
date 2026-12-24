@@ -256,8 +256,9 @@ type accessLog struct {
 	log     *slog.Logger
 	mu      sync.Mutex
 	files   map[string]*logFile
-	cfg     *Config // for rotation; nil: the defaults
-	stopped bool    // by stop: later lines are dropped, no file reopened
+	held    atomic.Int64 // lines waiting for their program's name
+	cfg     *Config      // for rotation; nil: the defaults
+	stopped bool         // by stop: later lines are dropped, no file reopened
 }
 
 // setConfig makes the next writes rotate as cfg says.
@@ -339,15 +340,29 @@ func accessFile(dir, sandbox string) string {
 	return filepath.Join(dir, "access-"+sandbox+".log")
 }
 
+// write logs a as it is now. A host program's line may reach the file a
+// moment later, once the program's name is known (caller.go).
 func (l *accessLog) write(a *access) {
 	if l == nil {
 		return
 	}
 	a.Time = time.Now().UTC()
 	a.MS = time.Since(a.start).Milliseconds()
-	if a.Sandbox == "host" && a.Program == "" {
-		a.Program = a.caller.program()
+	if a.Sandbox != "host" {
+		l.put(a)
+		return
 	}
+	line := *a // the caller of write goes on with a
+	l.held.Add(1)
+	a.caller.whenKnown(func(program string) {
+		defer l.held.Add(-1)
+		line.Program = program
+		l.put(&line)
+	})
+}
+
+// put appends a's line to its file.
+func (l *accessLog) put(a *access) {
 	b, err := json.Marshal(a)
 	if err != nil {
 		return
@@ -465,11 +480,14 @@ func rotate(path string, keep int) error {
 // rotated is the name of path's i-th older file.
 func rotated(path string, i int) string { return path + "." + strconv.Itoa(i) }
 
-// stop closes the files for good: a line written later is dropped
+// stop closes the files for good, the held lines written: a line written later is dropped
 // (shutdown). close alone lets the next line reopen its file.
 func (l *accessLog) stop() {
 	if l == nil {
 		return
+	}
+	for end := time.Now().Add(callerWait); l.held.Load() > 0 && time.Now().Before(end); {
+		time.Sleep(time.Millisecond)
 	}
 	l.mu.Lock()
 	l.stopped = true

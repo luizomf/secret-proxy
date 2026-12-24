@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/luizomf/secret-proxy/internal/capture"
@@ -19,28 +21,38 @@ import (
 // that leaves at once is gone before it is found. So nothing here reaches
 // a verdict: who may use the proxy is peer.go's, which never reads a name.
 //
-// The lookup walks this user's processes, a few milliseconds at worst. It
-// runs beside the request, from the connection's first one on, and the
-// request's log line, written when its answer is known, picks it up.
+// The lookup walks this user's processes: under a millisecond to a few,
+// tens on a host with very many open files. No call waits for it. It runs
+// aside from the connection's first request on, and a log line that is
+// ready before it is held, in order, until the name is known.
 
 // callerUnknown is the name when there is none to tell.
 const callerUnknown = "unknown"
 
-// callerWait is the most a log line waits for its lookup, for a call that
-// ended before it (a refusal, a dead upstream).
-const callerWait = 50 * time.Millisecond
+// callerWait is the longest a line is held.
+const callerWait = 250 * time.Millisecond
 
-// callerScans holds the lookups running at once: a burst of connections
-// waits here, off the request path, instead of taking every core.
-var callerScans = make(chan struct{}, 2)
+// callerScans is the lookups running at once, so a burst of connections
+// doesn't take every core, and callerQueueMax how many may exist, waiting
+// ones included: past it a connection goes unnamed, for its turn would
+// come too late anyway.
+var (
+	callerScans  = make(chan struct{}, 2)
+	callerQueued atomic.Int32
+)
+
+const callerQueueMax = 64
 
 // callerNameMax cuts a longer name in the log.
 const callerNameMax = 40
 
-// caller is one connection's program, looked up once.
+// caller is one connection's program, looked up once. nil is one that
+// isn't looked up.
 type caller struct {
-	done chan struct{} // closed once name is set
+	mu   sync.Mutex
 	name string
+	open bool           // lines still wait for name
+	held []func(string) // those lines' writes, in order
 }
 
 type callerKey struct{}
@@ -74,39 +86,58 @@ func connCaller(c net.Conn) *caller {
 
 // startCaller runs programPath aside.
 func startCaller(programPath func() (string, error)) *caller {
-	c := &caller{done: make(chan struct{}), name: callerUnknown}
+	if callerQueued.Add(1) > callerQueueMax {
+		callerQueued.Add(-1)
+		return nil
+	}
+	c := &caller{name: callerUnknown, open: true}
+	late := time.AfterFunc(callerWait, c.release)
 	go func() {
-		defer close(c.done)
-		callerScans <- struct{}{}
+		name := callerUnknown
 		defer func() {
-			<-callerScans
 			_ = recover() // a bug here costs a name, never the proxy
+			<-callerScans
+			callerQueued.Add(-1)
+			late.Stop()
+			c.mu.Lock()
+			c.name = name
+			c.mu.Unlock()
+			c.release()
 		}()
+		callerScans <- struct{}{}
 		if path, err := programPath(); err == nil {
-			c.name = programName(path)
+			name = programName(path)
 		}
 	}()
 	return c
 }
 
-// program is the name for the log.
-func (c *caller) program() string {
+// release writes the held lines with the name as it is by now. One that
+// comes after callerWait still serves the connection's later lines.
+func (c *caller) release() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.open = false
+	for _, write := range c.held {
+		write(c.name)
+	}
+	c.held = nil
+}
+
+// whenKnown calls write with the program's name: now, or once it is known,
+// after the writes that came before.
+func (c *caller) whenKnown(write func(program string)) {
 	if c == nil {
-		return callerUnknown
+		write(callerUnknown)
+		return
 	}
-	select {
-	case <-c.done:
-		return c.name
-	default:
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.open {
+		c.held = append(c.held, write)
+		return
 	}
-	t := time.NewTimer(callerWait)
-	defer t.Stop()
-	select {
-	case <-c.done:
-		return c.name
-	case <-t.C:
-		return callerUnknown
-	}
+	write(c.name)
 }
 
 // clientSocket is the client's end of a connection: its own address, and
@@ -124,7 +155,8 @@ func (c clientSocket) is(local, remote netip.AddrPort) bool {
 
 // capturedSocket is the socket of the program whose connection host
 // capture's catcher brings in r: connected to the address it dialed, of
-// which r tells the port.
+// which r tells the port. (Two sockets of one source port to different
+// addresses on that port look the same: either may answer.)
 func capturedSocket(r *http.Request) (clientSocket, bool) {
 	src, ok := captureSource(r.Header.Get(capture.Header))
 	_, port := splitTarget(r.Host, "443")

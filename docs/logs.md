@@ -57,10 +57,11 @@ installed as `NAME/versions/1.2.3` is `NAME`). A script shows as what
 runs it (`python3.14`, `node`), and `git` as its helper `git-remote-http`.
 Under [host capture](capture.md) it is the captured program, not the
 catcher. It says `unknown` when the program left before it was found,
-runs as another user (a container's root on the host's network), or its
-file is gone. **It is a hint, never a guard:** a program picks its own file
-name, and nothing in the proxy decides by it. The lookup runs beside the
-request and makes its line wait 50 ms at most. A sandbox's line has no
+runs as another user (a container's root on the host's network) or on
+another machine, when more than 64 connections are waiting to be looked
+up, or, on macOS, when its file is gone. **It is a hint, never a guard:** a program picks its own file
+name, and nothing in the proxy decides by it. No call waits for the lookup:
+the line does, 250 ms at most. A sandbox's line has no
 `program`: its socket already says who it is.
 
 A [database](databases.md#databases) or [broker](brokers.md#message-brokers)
