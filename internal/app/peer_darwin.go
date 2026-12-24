@@ -128,18 +128,19 @@ func socketPID(c clientSocket) (int, error) {
 	return -1, errPeerHidden
 }
 
-// socketProgram is the path of the program that holds the client socket c.
-func socketProgram(c clientSocket) (string, error) {
-	pid, err := socketPID(c)
+// socketProgram is the program that holds the client socket c, its path and
+// pid (known alone when the path can't be read, 0 when neither is).
+func socketProgram(c clientSocket) (path string, pid int, err error) {
+	pid, err = socketPID(c)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	buf := make([]byte, procPidPathMax)
 	if _, err := procInfo(procInfoPidInfo, pid, procPidPathInfo, 0, buf); err != nil {
-		return "", err
+		return "", pid, err
 	}
-	path, _, _ := bytes.Cut(buf, []byte{0})
-	return string(path), nil
+	name, _, _ := bytes.Cut(buf, []byte{0})
+	return string(name), pid, nil
 }
 
 // sockInfoTCPAddrs reads a TCP socket's local and remote address out of

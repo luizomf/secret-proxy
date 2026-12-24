@@ -51,8 +51,9 @@ const callerNameMax = 40
 type caller struct {
 	mu   sync.Mutex
 	name string
-	open bool           // lines still wait for name
-	held []func(string) // those lines' writes, in order
+	pid  int                 // 0: not known
+	open bool                // lines still wait for name
+	held []func(string, int) // those lines' writes, in order
 }
 
 type callerKey struct{}
@@ -71,7 +72,7 @@ func callerOf(ctx context.Context) *caller {
 
 // findCaller starts looking for the program that holds socket s.
 func findCaller(s clientSocket) *caller {
-	return startCaller(func() (string, error) { return socketProgram(s) })
+	return startCaller(func() (string, int, error) { return socketProgram(s) })
 }
 
 // connCaller is findCaller for an accepted connection.
@@ -84,8 +85,8 @@ func connCaller(c net.Conn) *caller {
 	return findCaller(clientSocket{local: ra.AddrPort(), remote: la.AddrPort()})
 }
 
-// startCaller runs programPath aside.
-func startCaller(programPath func() (string, error)) *caller {
+// startCaller runs lookup, which gives a program's path and process, aside.
+func startCaller(lookup func() (path string, pid int, err error)) *caller {
 	if callerQueued.Add(1) > callerQueueMax {
 		callerQueued.Add(-1)
 		return nil
@@ -93,19 +94,20 @@ func startCaller(programPath func() (string, error)) *caller {
 	c := &caller{name: callerUnknown, open: true}
 	late := time.AfterFunc(callerWait, c.release)
 	go func() {
-		name := callerUnknown
+		name, pid := callerUnknown, 0
 		defer func() {
 			_ = recover() // a bug here costs a name, never the proxy
 			<-callerScans
 			callerQueued.Add(-1)
 			late.Stop()
 			c.mu.Lock()
-			c.name = name
+			c.name, c.pid = name, pid
 			c.mu.Unlock()
 			c.release()
 		}()
 		callerScans <- struct{}{}
-		if path, err := programPath(); err == nil {
+		path, id, err := lookup()
+		if pid = id; err == nil {
 			name = programName(path)
 		}
 	}()
@@ -123,17 +125,17 @@ func (c *caller) release() {
 			// No handler's recover is above this one: a bug in a write
 			// costs its line, never the proxy.
 			defer func() { _ = recover() }()
-			write(c.name)
+			write(c.name, c.pid)
 		}()
 	}
 	c.held = nil
 }
 
-// whenKnown calls write with the program's name: now, or once it is known,
+// whenKnown calls write with the program's name and pid: now, or once known,
 // after the writes that came before.
-func (c *caller) whenKnown(write func(program string)) {
+func (c *caller) whenKnown(write func(program string, pid int)) {
 	if c == nil {
-		write(callerUnknown)
+		write(callerUnknown, 0)
 		return
 	}
 	c.mu.Lock()
@@ -142,7 +144,7 @@ func (c *caller) whenKnown(write func(program string)) {
 		c.held = append(c.held, write)
 		return
 	}
-	write(c.name)
+	write(c.name, c.pid)
 }
 
 // clientSocket is the client's end of a connection: its own address, and

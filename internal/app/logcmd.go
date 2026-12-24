@@ -345,7 +345,11 @@ func logColumns(a access) [9]string {
 	}
 	who := a.Sandbox
 	if a.Program != "" {
-		who += " (" + safeText(a.Program) + ")"
+		who += " (" + safeText(a.Program)
+		if a.PID != 0 {
+			who += ", pid " + strconv.Itoa(a.PID)
+		}
+		who += ")"
 	}
 	return [9]string{
 		a.Time.Local().Format("01-02 15:04:05"), who, v, a.Method, a.Host,

@@ -55,6 +55,10 @@ any placeholder replaced by its secret's name.
 program that opened the connection, never its arguments or folders (one
 installed as `NAME/versions/1.2.3` is `NAME`). A script shows as what
 runs it (`python3.14`, `node`), and `git` as its helper `git-remote-http`.
+When a client breaks off the TLS handshake on a bound host, that line
+alone also has `"pid"`, the program's process, so you know which of
+several `node`s to restart (none when the program had already left);
+`log` shows it as `host (node, pid 4242)`.
 Under [host capture](capture.md) it is the captured program, not the
 catcher. It says `unknown` when the program left before it was found,
 runs as another user (a container's root on the host's network) or on
