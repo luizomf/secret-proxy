@@ -754,3 +754,20 @@ func TestLogHintsLocalAnswerOnce(t *testing.T) {
 		t.Errorf("hints:\n%s", out.String())
 	}
 }
+
+// The caller's column: its name when the line has one, its pid too when
+// the line has that.
+func TestLogColumnsCaller(t *testing.T) {
+	for _, c := range []struct {
+		a    access
+		want string
+	}{
+		{access{Sandbox: "box"}, "box"},
+		{access{Sandbox: "host", Program: "node"}, "host (node)"},
+		{access{Sandbox: "host", Program: "node", PID: 4242}, "host (node, pid 4242)"},
+	} {
+		if got := logColumns(c.a)[1]; got != c.want {
+			t.Errorf("%+v: %q, want %q", c.a, got, c.want)
+		}
+	}
+}
