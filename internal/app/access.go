@@ -102,7 +102,10 @@ type access struct {
 	Sandbox string    `json:"sandbox"` // "host" for the host's listener
 	// Program is the host program that called, by its file's name, or
 	// "unknown": a hint (caller.go). None on a sandbox's line.
-	Program string   `json:"program,omitzero"`
+	Program string `json:"program,omitzero"`
+	// PID is Program's process, only on the line of a TLS handshake the
+	// client broke off: among several of one name, the one to restart.
+	PID     int      `json:"pid,omitzero"`
 	Method  string   `json:"method"`
 	Host    string   `json:"host"` // host:port
 	Verdict string   `json:"verdict"`
@@ -125,8 +128,9 @@ type access struct {
 	Check        string `json:"check,omitzero"`
 	CheckKeyless bool   `json:"check_keyless,omitzero"`
 
-	start  time.Time
-	caller *caller // Program's lookup, for the host's
+	start   time.Time
+	caller  *caller // Program's lookup, for the host's
+	wantPID bool    // the line names PID, too
 	// bodySkip is why a body the request's bindings declare a field in
 	// wasn't inspected: the answer says so (Proxy-Status).
 	bodySkip string
@@ -354,9 +358,12 @@ func (l *accessLog) write(a *access) {
 	}
 	line := *a // the caller of write goes on with a
 	l.held.Add(1)
-	a.caller.whenKnown(func(program string) {
+	a.caller.whenKnown(func(program string, pid int) {
 		defer l.held.Add(-1)
 		line.Program = program
+		if line.wantPID {
+			line.PID = pid
+		}
 		l.put(&line)
 	})
 }

@@ -13,41 +13,44 @@ import (
 	"github.com/luizomf/secret-proxy/internal/capture"
 )
 
-// socketProgram is the path of the program that holds the client socket c:
+// socketProgram is the program that holds the client socket c, its path and
+// pid (known alone when the path can't be read, 0 when neither is):
 // sock_diag gives the socket's inode, and the process is the one with a
 // descriptor on it. Only this user's processes let their descriptors be
 // read. Never /proc/net/tcp: it lists every connection that just closed,
 // so a loop of short calls makes it slow for the calls after them.
-func socketProgram(c clientSocket) (string, error) {
+func socketProgram(c clientSocket) (path string, pid int, err error) {
 	o, err := diagClient(c)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	if o.uid != os.Getuid() {
-		return "", errPeerHidden
+		return "", 0, errPeerHidden
 	}
 	pids, err := dirNames("/proc")
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	pids = slices.DeleteFunc(pids, func(s string) bool { return s[0] < '0' || s[0] > '9' })
 	// The newest first: a client is mostly a process that just started
 	// (curl, git) or one that keeps going.
 	slices.SortFunc(pids, func(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(b, a)) })
 	want := "socket:[" + strconv.FormatUint(uint64(o.inode), 10) + "]"
-	for _, pid := range pids {
-		dir := "/proc/" + pid
+	for _, p := range pids {
+		dir := "/proc/" + p
 		fds, err := dirNames(dir + "/fd")
 		if err != nil {
 			continue // gone, or not ours to read
 		}
 		for _, fd := range fds {
 			if l, err := os.Readlink(dir + "/fd/" + fd); err == nil && l == want {
-				return os.Readlink(dir + "/exe")
+				pid, _ = strconv.Atoi(p) // digits, by the filter above
+				path, err = os.Readlink(dir + "/exe")
+				return path, pid, err
 			}
 		}
 	}
-	return "", errPeerNotFound
+	return "", 0, errPeerNotFound
 }
 
 // dirNames is a folder's entries as the kernel lists them.

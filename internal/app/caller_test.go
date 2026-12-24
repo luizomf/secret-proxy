@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -68,8 +69,12 @@ func TestAccessLogProgram(t *testing.T) {
 	want := me(t)
 	expect := func(what string, is func(access) bool) {
 		t.Helper()
-		if got := e.expectAccess(t, is); got.Program != want {
+		got := e.expectAccess(t, is)
+		if got.Program != want {
 			t.Errorf("%s: program %q, want %q", what, got.Program, want)
+		}
+		if got.PID != 0 {
+			t.Errorf("%s: pid %d on a line that isn't a broken handshake's", what, got.PID)
 		}
 	}
 	hc := e.client()
@@ -119,7 +124,12 @@ func TestCallerOtherProgram(t *testing.T) {
 	}
 	defer c.Close()
 	settled := func(s clientSocket) string {
-		return nameOf(findCaller(s))
+		c := findCaller(s)
+		name := nameOf(c)
+		if want := cmd.Process.Pid; name != callerUnknown && c.pid != want {
+			t.Errorf("%s has pid %d, want %d", name, c.pid, want)
+		}
+		return name
 	}
 	server, client := addrPorts(c)
 	if got := settled(clientSocket{local: client, remote: server}); got != "widget" {
@@ -145,7 +155,7 @@ func TestCallerOtherProgram(t *testing.T) {
 // nameOf is c's name once settled.
 func nameOf(c *caller) string {
 	got := make(chan string, 1)
-	c.whenKnown(func(program string) { got <- program })
+	c.whenKnown(func(program string, _ int) { got <- program })
 	return <-got
 }
 
@@ -160,8 +170,8 @@ func TestCallerUnknown(t *testing.T) {
 	for name, c := range map[string]*caller{
 		"none": nil,
 		"gone": findCaller(clientSocket{local: client, remote: server}),
-		"bug":  startCaller(func() (string, error) { panic("a bug in the lookup") }),
-		"slow": startCaller(func() (string, error) { <-hang; return "/bin/late", nil }),
+		"bug":  startCaller(func() (string, int, error) { panic("a bug in the lookup") }),
+		"slow": startCaller(func() (string, int, error) { <-hang; return "/bin/late", 1, nil }),
 	} {
 		if got := nameOf(c); got != callerUnknown {
 			t.Errorf("%s: %q", name, got)
@@ -175,9 +185,9 @@ func TestAccessLogHeldLines(t *testing.T) {
 	dir := t.TempDir()
 	l := newAccessLog(dir, slog.New(slog.DiscardHandler))
 	found := make(chan struct{})
-	a := &access{Sandbox: "host", start: time.Now(), caller: startCaller(func() (string, error) { <-found; return "/bin/tool", nil })}
+	a := &access{Sandbox: "host", start: time.Now(), caller: startCaller(func() (string, int, error) { <-found; return "/bin/tool", 4242, nil })}
 	for _, event := range []string{"open", "close"} {
-		a.Event = event
+		a.Event, a.wantPID = event, event == "close"
 		l.write(a)
 	}
 	if b, _ := os.ReadFile(accessFile(dir, "host")); len(b) > 0 {
@@ -193,9 +203,9 @@ func TestAccessLogHeldLines(t *testing.T) {
 	for line := range strings.Lines(string(b)) {
 		var x access
 		must(t, json.Unmarshal([]byte(line), &x))
-		got = append(got, x.Program+" "+x.Event)
+		got = append(got, fmt.Sprint(x.Program, " ", x.Event, " ", x.PID))
 	}
-	if want := []string{"tool open", "tool close"}; !slices.Equal(got, want) {
+	if want := []string{"tool open 0", "tool close 4242"}; !slices.Equal(got, want) {
 		t.Errorf("lines %q, want %q", got, want)
 	}
 }
@@ -205,9 +215,9 @@ func TestAccessLogHeldLines(t *testing.T) {
 func TestCallerHeldToTheEnd(t *testing.T) {
 	hang := make(chan struct{})
 	defer close(hang)
-	c := startCaller(func() (string, error) { <-hang; return "", nil })
+	c := startCaller(func() (string, int, error) { <-hang; return "", 0, nil })
 	l := newAccessLog(t.TempDir(), slog.New(slog.DiscardHandler))
-	c.whenKnown(func(string) { panic("a bug in the write") })
+	c.whenKnown(func(string, int) { panic("a bug in the write") })
 	l.write(&access{Sandbox: "host", start: time.Now(), caller: c})
 	l.stop()
 	b, err := os.ReadFile(accessFile(l.dir, "host"))
@@ -220,7 +230,7 @@ func TestCallerHeldToTheEnd(t *testing.T) {
 func TestCallerQueueBounded(t *testing.T) {
 	hang := make(chan struct{})
 	for range 10 * callerQueueMax {
-		startCaller(func() (string, error) { <-hang; return "", nil })
+		startCaller(func() (string, int, error) { <-hang; return "", 0, nil })
 	}
 	if n := callerQueued.Load(); n > callerQueueMax {
 		t.Errorf("%d lookups queued, want at most %d", n, callerQueueMax)

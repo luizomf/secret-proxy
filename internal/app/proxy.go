@@ -821,6 +821,7 @@ func (p *Proxy) mitm(ctx context.Context, client net.Conn, host, port, name stri
 		if sniErr != nil {
 			p.access.write(ent.done(verdictBlocked, http.StatusForbidden, sniErr.Error()))
 		} else {
+			ent.wantPID = true
 			p.access.write(ent.done(verdictFailed, 0, staleOrUntrusted))
 		}
 		return

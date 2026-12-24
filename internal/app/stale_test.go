@@ -39,10 +39,9 @@ func bindLate(t *testing.T, e *testEnv) *x509.Certificate {
 	return before
 }
 
-func lastReason(t *testing.T, e *testEnv, host string) string {
+func lastFailed(t *testing.T, e *testEnv, host string) access {
 	t.Helper()
-	a := e.expectAccess(t, func(a access) bool { return a.Host == host+":443" && a.Verdict == verdictFailed })
-	return a.Reason
+	return e.expectAccess(t, func(a access) bool { return a.Host == host+":443" && a.Verdict == verdictFailed })
 }
 
 // TestStaleCAClientIsNamed is the 2026-12-10 outage: a client that loaded
@@ -68,8 +67,13 @@ func TestStaleCAClientIsNamed(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "not authorized to sign for this name") {
 		t.Fatalf("stale client: want a name-constraint error, got %v", err)
 	}
-	if r := lastReason(t, e, lateHost); !strings.Contains(r, "started before this host was bound") || !strings.Contains(r, "doctor") {
+	line := lastFailed(t, e, lateHost)
+	if r := line.Reason; !strings.Contains(r, "started before this host was bound") || !strings.Contains(r, "doctor") {
 		t.Errorf("access reason %q doesn't name the stale CA", r)
+	}
+	// Which program, and which of the ones of that name.
+	if line.Program != me(t) || line.PID != os.Getpid() {
+		t.Errorf("the failed handshake's program is %q, pid %d; want %q, %d", line.Program, line.PID, me(t), os.Getpid())
 	}
 
 	// A client started now trusts the new certificate.
@@ -113,7 +117,7 @@ func TestEndToEndStaleCANode(t *testing.T) {
 	if err == nil || !strings.Contains(out, "permitted subtree violation") {
 		t.Fatalf("stale node: want permitted subtree violation, got %v %q", err, out)
 	}
-	if r := lastReason(t, e, lateHost); !strings.Contains(r, "started before this host was bound") {
+	if r := lastFailed(t, e, lateHost).Reason; !strings.Contains(r, "started before this host was bound") {
 		t.Errorf("access reason %q doesn't name the stale CA", r)
 	}
 	if out, err := run(freshEnv); err != nil || out != "200" {
