@@ -55,6 +55,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"regexp/syntax"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -411,7 +412,7 @@ func (s *scanner) blobs(oids []string) (map[string][]byte, error) {
 	if len(oids) == 0 {
 		return got, nil
 	}
-	cmd := exec.Command("git", "-C", s.dir, "cat-file", "--batch") //nolint:gosec // G204: git with our own arguments
+	cmd := exec.Command("git", "--no-replace-objects", "-C", s.dir, "cat-file", "--batch") //nolint:gosec // G204: git with our own arguments
 	cmd.Stdin = strings.NewReader(strings.Join(oids, "\n") + "\n")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -556,13 +557,28 @@ func (s *scanner) tag(oid string) error {
 		if err != nil {
 			return err
 		}
-		lines := bytes.SplitN(body, []byte("\n"), 3) // "object <oid>", "type <kind>", the rest
+		head, message, _ := bytes.Cut(body, []byte("\n\n"))
+		lines := bytes.Split(head, []byte("\n"))
 		target, ok := bytes.CutPrefix(lines[0], []byte("object "))
-		if !ok || len(lines) != 3 {
+		if !ok {
 			return fmt.Errorf("tag object %.12s doesn't start with the object it tags", oid)
 		}
-		// Two empty lines for those, so a hit's number is cat-file's.
-		s.scan(fmt.Sprintf("tag object %.12s (git cat-file tag %.12s)", oid, oid), append([]byte("\n\n"), lines[2]...))
+		label := fmt.Sprintf("tag object %.12s (git cat-file tag %.12s)", oid, oid)
+		lines[0] = nil
+		for i, l := range lines {
+			// Each name alone, so a pattern's ^ and $ work. The lines keep
+			// their places: a hit's number is cat-file's.
+			if name, ok := bytes.CutPrefix(l, []byte("tag ")); ok {
+				lines[i] = name
+			}
+			if who, ok := bytes.CutPrefix(l, []byte("tagger ")); ok {
+				name, rest, _ := bytes.Cut(who, []byte(" <"))
+				email, _, _ := bytes.Cut(rest, []byte("> "))
+				s.scan(label+" tagger name", name)
+				s.scan(label+" tagger email", email)
+			}
+		}
+		s.scan(label, slices.Concat(bytes.Join(lines, []byte("\n")), []byte("\n\n"), message))
 		oid = string(target)
 	}
 }
@@ -613,8 +629,9 @@ func (s *scanner) git(args ...string) error {
 	return err
 }
 
+// output runs git without replace refs: a push sends the real objects.
 func (s *scanner) output(args ...string) ([]byte, error) {
-	cmd := exec.Command("git", append([]string{"-C", s.dir}, args...)...) //nolint:gosec // G204: git with our own arguments
+	cmd := exec.Command("git", append([]string{"--no-replace-objects", "-C", s.dir}, args...)...) //nolint:gosec // G204: git with our own arguments
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

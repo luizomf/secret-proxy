@@ -591,16 +591,27 @@ func TestPushedAnnotatedTag(t *testing.T) {
 	w.git(w.repo, "tag", "-a", "outer", "-m", "fine", "message")
 	w.git(w.repo, "tag", "-a", "zorblax", "-m", "fine")
 	w.git(w.repo, "tag", "renamed", "zorblax") // pushed under a clean ref, the object keeps its name
+	// What a push sends is the object itself, not its local replacement.
+	w.git(w.repo, "tag", "-a", "replaced", "-m", "zorblax again")
+	w.git(w.repo, "replace", "-f", "replaced", "clean")
 	for _, tag := range []string{"light", "clean"} {
 		out, code := pushed(tag)
 		want(t, out, code, 0)
 	}
-	for _, tag := range []string{"message", "tagger", "outer", "renamed"} {
+	refused := func(tag string) {
+		t.Helper()
 		out, code := pushed(tag)
-		if code != 1 || !strings.Contains(out, "leak-scan: tag object ") {
+		if code != 1 || !strings.Contains(out, "leak-scan: tag object ") || strings.Contains(strings.ToLower(out), "zorblax") {
 			t.Errorf("%s: exit %d\n%s", tag, code, out)
 		}
 	}
+	for _, tag := range []string{"message", "tagger", "outer", "renamed", "replaced"} {
+		refused(tag)
+	}
+	// Anchored patterns see each name alone, as they do a commit's author.
+	write(t, w.list, "^zorblax$\n")
+	refused("tagger")
+	refused("renamed")
 }
 
 // A removed or context line is skipped because the commit that added it is
