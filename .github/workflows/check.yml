@@ -24,6 +24,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-26.04, macos-26]
+        run: [just check]
+        include:
+          - os: ubuntu-26.04
+            run: just rig
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60  # a hung test fails here, not at GitHub's 6 h
     steps:
@@ -46,10 +50,14 @@ jobs:
           if [ "$RUNNER_OS" = macOS ]; then brew install --quiet just
           else sudo apt-get update -qq && sudo apt-get install -qq just && pipx install uv
           fi
-      # GitHub's macOS runners have no Docker. The Linux job runs the
-      # Linux-only tests natively and the rig in its own Docker, so the
-      # macOS job skips both knowingly.
-      - name: just check
+      # The rig has a runner of its own: beside the tests it starves the ones
+      # that time what they do. GitHub's macOS runners have no Docker, and the
+      # Linux job runs the Linux-only tests natively, so the macOS job skips
+      # those too.
+      - name: ${{ matrix.run }}
+        env:
+          RUN: ${{ matrix.run }}
         run: |
-          if [ "$RUNNER_OS" = macOS ]; then export SKIP_RIG=1 SKIP_LINUX_TESTS=1; fi
-          just check
+          if [ "$RUN" = "just check" ]; then export SKIP_RIG=1; fi
+          if [ "$RUNNER_OS" = macOS ]; then export SKIP_LINUX_TESTS=1; fi
+          $RUN

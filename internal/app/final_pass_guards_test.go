@@ -181,11 +181,10 @@ func TestDBTOTPSeedRefused(t *testing.T) {
 	e.set(t, "PG_APP", guardSeed)
 	f := startFakePG(t, "app", guardSeed, "scram", nil)
 	e.route("93.184.215.14:5432", f.ln)
-	// The store is read at the SSLRequest: its answer is the error.
+	// The store is read as the client connects, so the error may be there,
+	// and the relay's end closed, before this is written: the read tells.
 	c := dialSock(t, e.sock("bot", "PG", dbPostgres))
-	if _, err := c.Write(pgStartupPacket(binary.BigEndian.AppendUint32(nil, pgSSLRequest))); err != nil {
-		t.Fatal(err)
-	}
+	_, _ = c.Write(pgStartupPacket(binary.BigEndian.AppendUint32(nil, pgSSLRequest)))
 	typ, m, err := readPGMsg(bufio.NewReader(c), 1<<20)
 	errText := pgErrorText(m)
 	if typ != 'E' || err != nil {

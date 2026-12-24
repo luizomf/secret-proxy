@@ -5,7 +5,11 @@ Part of the [secret-proxy docs](README.md).
 ## Tests and benchmarks
 
 `just check` runs gofumpt, vet, the lint gate, `go test -race` and `just
-rig` (below). It needs Go 1.27 (an older Go fetches it, unless
+rig` (below), the rig beside the tests on 8 cores or more (`just check-tests`;
+each one's output prints whole when it ends). `deploy/test-race` splits
+`internal/app` by test name into processes of its own, so tests share no
+fixed port or file; the last part takes every name the others don't. It
+needs Go 1.27 (an older Go fetches it, unless
 `GOTOOLCHAIN=local` is set), [just](https://github.com/casey/just), a C
 compiler for `-race`, and Docker; test clients that aren't installed
 (python3, node, gh...) are skipped, except in the rig, which needs
