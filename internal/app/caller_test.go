@@ -210,19 +210,53 @@ func TestAccessLogHeldLines(t *testing.T) {
 	}
 }
 
-// A lookup that never ends costs a stop no line, and a write that breaks
-// only its own.
+// A lookup that never ends costs a stop no line, not even one whose turn
+// comes well after the wait for the name; a write that breaks costs only
+// its own.
 func TestCallerHeldToTheEnd(t *testing.T) {
 	hang := make(chan struct{})
 	defer close(hang)
 	c := startCaller(func() (string, int, error) { <-hang; return "", 0, nil })
 	l := newAccessLog(t.TempDir(), slog.New(slog.DiscardHandler))
+	c.whenKnown(func(string, int) { time.Sleep(callerWait * 2 / 5) }) // a slow disk: a stop that waits callerWait alone is over by now
 	c.whenKnown(func(string, int) { panic("a bug in the write") })
 	l.write(&access{Sandbox: "host", start: time.Now(), caller: c})
 	l.stop()
 	b, err := os.ReadFile(accessFile(l.dir, "host"))
 	if err != nil || !strings.Contains(string(b), `"program":"unknown"`) {
 		t.Errorf("the line is lost: %q, %v", b, err)
+	}
+}
+
+// A bug in writing a line says so in the proxy's log, once a minute, and
+// goes no further: a host's line, held or not, and a sandbox's.
+func TestAccessLogWritePanicIsLogged(t *testing.T) {
+	found := make(chan struct{})
+	for _, c := range []struct {
+		name, sandbox string
+		caller        *caller
+	}{
+		{"held", "host", startCaller(func() (string, int, error) { <-found; return "/bin/tool", 1, nil })},
+		{"not held", "host", nil},
+		{"sandbox", "box", nil},
+	} {
+		var buf syncBuffer
+		l := newAccessLog(t.TempDir(), slog.New(slog.NewJSONHandler(&buf, nil)))
+		l.files = nil // the first line's file has no map to go in: a panic
+		for range 3 {
+			l.write(&access{Sandbox: c.sandbox, start: time.Now(), caller: c.caller})
+		}
+		if c.name == "held" {
+			close(found)
+		}
+		l.stop()
+		if n := l.held.Load(); n != 0 {
+			t.Errorf("%s: %d lines still count as held", c.name, n)
+		}
+		out := buf.String()
+		if strings.Count(out, "access log panic") != 1 || !strings.Contains(out, "nil map") || !strings.Contains(out, "(*accessLog).put(") {
+			t.Errorf("%s: the proxy's log should name the panic and its place once: %q", c.name, out)
+		}
 	}
 }
 

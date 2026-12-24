@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -263,6 +264,7 @@ type accessLog struct {
 	held    atomic.Int64 // lines waiting for their program's name
 	cfg     *Config      // for rotation; nil: the defaults
 	stopped bool         // by stop: later lines are dropped, no file reopened
+	broken  limiter      // panics in writing a line
 }
 
 // setConfig makes the next writes rotate as cfg says.
@@ -368,8 +370,22 @@ func (l *accessLog) write(a *access) {
 	})
 }
 
+// recovered, deferred by put, stops a panic in writing a line, any line: a
+// bug there costs the line, never the call or (where nothing above recovers)
+// the proxy, and says so in the proxy's log, at most once a minute.
+func (l *accessLog) recovered() {
+	v := recover()
+	if v == nil {
+		return
+	}
+	if ok, more := l.broken.allowN(time.Now(), 1, time.Minute); ok {
+		l.log.Error("access log panic: a line is lost", "panic", clip(fmt.Sprint(v)), "more_since_last", more, "stack", string(debug.Stack()))
+	}
+}
+
 // put appends a's line to its file.
 func (l *accessLog) put(a *access) {
+	defer l.recovered() // first, so it runs last, l.mu free
 	b, err := json.Marshal(a)
 	if err != nil {
 		return
@@ -487,14 +503,17 @@ func rotate(path string, keep int) error {
 // rotated is the name of path's i-th older file.
 func rotated(path string, i int) string { return path + "." + strconv.Itoa(i) }
 
+// heldWait is the longest stop waits for held lines: twice callerWait, so
+// one held to the very end is still written.
+const heldWait = 2 * callerWait
+
 // stop closes the files for good, the held lines written: a line written later is dropped
 // (shutdown). close alone lets the next line reopen its file.
 func (l *accessLog) stop() {
 	if l == nil {
 		return
 	}
-	// Twice, so a line held to the very end is still written.
-	for end := time.Now().Add(2 * callerWait); l.held.Load() > 0 && time.Now().Before(end); {
+	for end := time.Now().Add(heldWait); l.held.Load() > 0 && time.Now().Before(end); {
 		time.Sleep(time.Millisecond)
 	}
 	l.mu.Lock()

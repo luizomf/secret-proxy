@@ -386,8 +386,10 @@ func TestStopTimeout(t *testing.T) {
 	}{
 		{"darwin", plist(""), true},
 		{"darwin", plist("20"), true},
+		{"darwin", plist("40"), true}, // half a second short: the held log lines
 		{"darwin", plist("45"), false},
 		{"linux", unit("TimeoutStopSec=20s"), true},
+		{"linux", unit("TimeoutStopSec=40"), true},
 		{"linux", unit("TimeoutStopSec=45"), false},
 		{"linux", unit(""), false}, // systemd's own default is long enough
 		// Another state's unit is that state's business.
@@ -399,6 +401,8 @@ func TestStopTimeout(t *testing.T) {
 			t.Errorf("%s: warned %v, want %v:\n%s", c.goos, got, c.warn, out)
 		} else if got && (!strings.Contains(out, "⚠️") || !strings.Contains(out, "setup -service")) {
 			t.Errorf("%s: the warning lacks its fix:\n%s", c.goos, out)
+		} else if got && !strings.Contains(out, "it needs 41 s") { // whole seconds, never fewer than it takes
+			t.Errorf("%s: the warning asks for the wrong time:\n%s", c.goos, out)
 		}
 	}
 	// A drop-in that shortens it: setup wouldn't help; the fix names it.

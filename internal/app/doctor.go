@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
@@ -981,11 +982,12 @@ func shortList(l []string) string {
 }
 
 // minStopTimeout is the least stop timeout doctor asks a service unit
-// for: stopWait for requests in flight (a token renewal among them),
-// then a margin for Close's last write of a rotated value. The units
-// setup writes give 45 s; a LaunchAgent installed before that allowance
-// gets launchd's own default, which is shorter.
-var minStopTimeout = stopWait + 5*time.Second
+// for, the sum of Close's own waits: stopWait for requests in flight (a
+// token renewal among them), flushWait before a last write of a rotated
+// value and heldWait for the access log's held lines. The units setup
+// writes give 45 s; a LaunchAgent installed before that allowance gets
+// launchd's own default, which is shorter.
+var minStopTimeout = stopWait + flushWait + heldWait
 
 // stopTimeoutCheck warns when the installed unit, if it runs this state,
 // stops the proxy sooner than minStopTimeout.
@@ -1001,7 +1003,7 @@ func stopTimeoutCheck(r *report, svc service, state, cfgPath, name, fix string) 
 			fix = "from a login session: " + fix
 		}
 	}
-	need := fmt.Sprintf("it needs %d s, or a stop may kill the proxy while it stores a rotated token", int(minStopTimeout.Seconds()))
+	need := fmt.Sprintf("it needs %d s, or a stop may kill the proxy while it stores a rotated token", int(math.Ceil(minStopTimeout.Seconds())))
 	switch {
 	case err != nil:
 		r.warn(fmt.Sprintf("%s: can't read its stop timeout (%v); %s", name, err, need), fix)
