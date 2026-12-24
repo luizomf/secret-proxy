@@ -57,3 +57,28 @@ func BenchmarkThroughput(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkShortCalls measures many small calls, each on a connection of
+// its own, as a shell loop of curl makes them: what the proxy does once per
+// connection shows here.
+//
+//	go test -run '^$' -bench ShortCalls
+func BenchmarkShortCalls(b *testing.B) {
+	e := newTestEnv(b)
+	for name, url := range map[string]string{"tunnel": "https://other.proxytest.invalid/x", "intercept": "https://" + apiHost + "/x"} {
+		b.Run(name, func(b *testing.B) {
+			c := e.client()
+			c.Transport.(*http.Transport).DisableKeepAlives = true
+			for b.Loop() {
+				req, _ := http.NewRequest(http.MethodGet, url, nil)
+				req.Header.Set("Authorization", "Bearer "+ph)
+				resp, err := c.Do(req)
+				if err != nil {
+					b.Fatal(err)
+				}
+				_, _ = io.Copy(io.Discard, resp.Body)
+				resp.Body.Close()
+			}
+		})
+	}
+}

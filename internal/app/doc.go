@@ -46,6 +46,7 @@
 //   - capture_*.go: the proxy's side of host capture (the catcher is
 //     internal/capture)
 //   - peer*.go: who is on the other end of a socket
+//   - caller*.go: which program that is, a name for the log
 //   - access.go, servelog*.go, status.go: the logs, and the Proxy-Status
 //     header on the proxy's own answers
 //   - commands.go, add.go, manage.go, migrate.go, setup.go, doctor.go,

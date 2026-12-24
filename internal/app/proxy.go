@@ -558,7 +558,7 @@ func splitTarget(hostport, defPort string) (host, port string) {
 
 func (p *Proxy) connect(w http.ResponseWriter, r *http.Request, name string) {
 	host, port := splitTarget(r.Host, "443")
-	ent := p.entry(name, r.Method, host, port)
+	ent := p.entry(r.Context(), name, r.Method, host, port)
 	if !p.checkTarget(r.Context(), w, ent, host, port) {
 		return
 	}
@@ -817,7 +817,7 @@ func (p *Proxy) mitm(ctx context.Context, client net.Conn, host, port, name stri
 	// Bounded by the deadline above, never by ctx: as Handshake was.
 	if err := tconn.HandshakeContext(context.WithoutCancel(ctx)); err != nil {
 		tconn.Close()
-		ent := p.entry(name, "CONNECT", host, port)
+		ent := p.entry(ctx, name, "CONNECT", host, port)
 		if sniErr != nil {
 			p.access.write(ent.done(verdictBlocked, http.StatusForbidden, sniErr.Error()))
 		} else {
@@ -833,9 +833,10 @@ func (p *Proxy) mitm(ctx context.Context, client net.Conn, host, port, name stri
 	// upstream connection of its own (ntlm.go).
 	nc, ntlmDone := newNTLMConn()
 	defer ntlmDone()
+	who := callerOf(ctx)
 	srv := &http.Server{
 		ConnContext: func(ctx context.Context, _ net.Conn) context.Context {
-			return context.WithValue(ctx, ntlmConnKey{}, nc)
+			return context.WithValue(context.WithValue(ctx, ntlmConnKey{}, nc), callerKey{}, who)
 		},
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if slots != nil && r.ProtoMajor == 2 {
@@ -903,7 +904,7 @@ func (p *Proxy) bound(host, port, name string, captured bool, sni string, tls bo
 		}
 		defer p.work.Done()
 		path := p.safePath(r.URL.Path)
-		ent := p.entry(name, r.Method, host, port)
+		ent := p.entry(r.Context(), name, r.Method, host, port)
 		ent.Check, ent.CheckKeyless = takeCheckID(r.Header)
 		if c := r.Header.Values("Cookie"); r.ProtoMajor == 2 && len(c) > 1 {
 			// HTTP/2 may split the cookie line into fields; they join
@@ -1159,7 +1160,7 @@ func (p *Proxy) bound(host, port, name string, captured bool, sni string, tls bo
 				// The proxy's own GET of public-key, with the client's
 				// credentials: on record like any request, and a
 				// refused token is renewed next time, as below.
-				kent := p.entry(name, http.MethodGet, host, port)
+				kent := p.entry(r.Context(), name, http.MethodGet, host, port)
 				kent.start = sj.keyStart
 				kent.Secrets = slices.Clone(credentials)
 				verdict, status := verdictPassthrough, sj.keyStatus
@@ -1697,7 +1698,7 @@ func fixedReason(err error) string {
 // the request takes bound's path, swaps and scrub, for those secrets only.
 func (p *Proxy) plainHTTP(w http.ResponseWriter, r *http.Request, name string) {
 	host, port := splitTarget(r.URL.Host, "80")
-	ent := p.entry(name, r.Method, host, port)
+	ent := p.entry(r.Context(), name, r.Method, host, port)
 	ent.Check, ent.CheckKeyless = takeCheckID(r.Header.Clone()) // bound takes its own
 	if !p.checkTarget(r.Context(), w, ent, host, port) {
 		return

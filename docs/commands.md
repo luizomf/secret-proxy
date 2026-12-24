@@ -22,7 +22,7 @@ Part of the [secret-proxy docs](README.md).
 | `secret-proxy log`        | The access log's last lines; `-verdict`, `-sandbox`, `-since`, `-n`, `-json`; `-f` follows it, `-summary` sums it up per sandbox, `-hints` suggests `allow`, `internal` and `raw` entries ([Logs](logs.md#logs)) |
 | `sudo secret-proxy capture try\|confirm\|on\|off` | Linux: [host capture](capture.md#host-capture-linux), every program of your user through the proxy with no `HTTPS_PROXY`; `capture status` needs no sudo. macOS: [experimental](capture.md#host-capture-on-macos-experimental-off-in-the-default-build), off in the default build |
 | `secret-proxy bridge`     | Inside a sandbox: serves its mounted socket on `127.0.0.1:3128`                              |
-| `secret-proxy watch`      | A live screen of the access log, to leave open: host, key name, outcome, timing; `-sandbox`, `-verdict`, `-since` ([Watch](logs.md#watch)) |
+| `secret-proxy watch`      | A live screen of the access log, to leave open: program, host, key name, outcome, timing; `-sandbox`, `-verdict`, `-since` ([Watch](logs.md#watch)) |
 | `secret-proxy agent-relay` | For a sandbox: a filtered ssh-agent socket (list keys, sign logins) in front of a dedicated agent; one log line per signature ([SSH](relays.md#ssh-from-a-sandbox)) |
 | `secret-proxy gpg-relay` | For a sandbox: a filtered gpg-agent socket (sign and decrypt with granted keys only) in front of a dedicated agent; one log line per use ([GPG](relays.md#gpg-from-a-sandbox)) |
 | `secret-proxy smtp-relay` | For a sandbox: an SMTP socket that sends as its granted mail accounts, signing in for it; one log line per message ([Mail](relays.md#mail-from-a-sandbox)) |

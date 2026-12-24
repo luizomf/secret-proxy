@@ -659,7 +659,9 @@ func TestDBRelaySockets(t *testing.T) {
 	if _, _, errText := pgClient(t, hc, "app"); errText != "" {
 		t.Fatal(errText)
 	}
-	e.expectAccess(t, func(a access) bool { return a.Sandbox == "host" && a.Method == "POSTGRES" && a.Event == "open" })
+	e.expectAccess(t, func(a access) bool {
+		return a.Sandbox == "host" && a.Method == "POSTGRES" && a.Event == "open" && a.Program == me(t)
+	})
 	// Another user's connection to the host's port: refused, in the
 	// protocol's own words (peer.go).
 	swapPeer(t, func(_, _ netip.AddrPort) (int, error) { return 4242, nil })

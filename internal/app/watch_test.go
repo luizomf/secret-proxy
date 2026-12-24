@@ -95,6 +95,12 @@ func TestWatchRenderFits(t *testing.T) {
 	}
 }
 
+// calledBy is a, made by a program of the host.
+func calledBy(program string, a access) access {
+	a.Program = program
+	return a
+}
+
 func TestWatchRows(t *testing.T) {
 	keyless := access{Time: at(-8), Sandbox: "host", Method: "GET", Host: "api.acme.example:443", Verdict: verdictPassthrough, Status: 401, Check: "x", CheckKeyless: true}
 	keylessTaken := keyless
@@ -143,6 +149,16 @@ func TestWatchRows(t *testing.T) {
 			"a tunnel is one call: open, then how long it lasted",
 			watchRecs(tunnelLine("open", at(-9), "t.example:443", 40), tunnelLine("open", at(-9).Add(time.Second), "t.example:443", 40), tunnelLine("close", at(-6), "t.example:443", 3*60_000+41)),
 			[]string{"┄ t.example tunnel open ×2"},
+		},
+		{
+			"each program has its rows; a line from before they were logged has none",
+			watchRecs(calledBy("curl", swappedAt(at(-1), "a.example:443", 200, "A")), calledBy("gh", swappedAt(at(-1), "a.example:443", 200, "A")), swappedAt(at(-1), "a.example:443", 200, "A"), calledBy("curl", swappedAt(at(-1), "a.example:443", 200, "A"))),
+			[]string{"● (gh) a.example A 200 212ms", "● a.example A 200 212ms", "● (curl) a.example A 200 212ms ×2"},
+		},
+		{
+			"a tunnel ends on its own program's row, or on the one still unknown when it opened",
+			watchRecs(calledBy("gh", tunnelLine("open", at(-9), "t.example:443", 40)), calledBy("unknown", tunnelLine("open", at(-8), "t.example:443", 40)), calledBy("curl", tunnelLine("close", at(-5), "t.example:443", 3*60_000+41))),
+			[]string{"┄ (gh) t.example tunnel open", "┄ (unknown) t.example tunnel 3m00s"},
 		},
 		{
 			"every tunnel closed",
@@ -203,18 +219,21 @@ func TestShownHost(t *testing.T) {
 
 func TestFitCall(t *testing.T) {
 	for _, c := range []struct {
-		who, host string
-		w         int
-		want      string
+		who, program, host string
+		w                  int
+		want               string
 	}{
-		{"host", "api.acme.example:443", 40, "api.acme.example"},
-		{"host", "api.acme.example:443", 10, "…e.example"},
-		{"site-bot", "api.acme.example:443", 40, "site-bot > api.acme.example"},
-		{"site-bot", "api.acme.example:443", 24, "site-bot > …acme.example"},
-		{"a-long-sandbox-name", "api.acme.example:443", 24, "a-long-… > …acme.example"},
+		{"host", "", "api.acme.example:443", 40, "api.acme.example"},
+		{"host", "", "api.acme.example:443", 10, "…e.example"},
+		{"host", "gh", "api.acme.example:443", 40, "(gh) api.acme.example"},
+		{"host", "git-remote-http", "api.acme.example:443", 24, "(git-rem…) …acme.example"},
+		{"host", "a\x1b[2Jb", "api.acme.example:443", 40, "(a?[2Jb) api.acme.example"},
+		{"site-bot", "", "api.acme.example:443", 40, "site-bot > api.acme.example"},
+		{"site-bot", "", "api.acme.example:443", 24, "site-bot > …acme.example"},
+		{"a-long-sandbox-name", "", "api.acme.example:443", 24, "a-long-… > …acme.example"},
 	} {
-		if got := fitCall(c.who, c.host, c.w); got != c.want {
-			t.Errorf("fitCall(%q, %q, %d) = %q, want %q", c.who, c.host, c.w, got, c.want)
+		if got := fitCall(c.who, c.program, c.host, c.w); got != c.want {
+			t.Errorf("fitCall(%q, %q, %q, %d) = %q, want %q", c.who, c.program, c.host, c.w, got, c.want)
 		}
 	}
 }

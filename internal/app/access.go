@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -23,10 +24,11 @@ import (
 
 // The access log: one JSON line per tunnel, per request inside an
 // intercepted connection or over plain http://, and per refusal. It holds
-// who (host or sandbox), where (host:port), the verdict, the status and
-// the bytes; never a header, body, path or query, and reasons are fixed
-// text, never an upstream's error message. One exception: a request's check
-// id (takeCheckID), 32 hex digits a client sends for its own line.
+// who (host or sandbox, and the host's program), where (host:port), the
+// verdict, the status and the bytes; never a header, body, path or query,
+// and reasons are fixed text, never an upstream's error message. Two exceptions, both a client's
+// own: a request's check id (takeCheckID), 32 hex digits sent for its own
+// line, and its program's file name (caller.go), cut to printable ASCII.
 const (
 	accessLogFile = "access.log"
 
@@ -98,10 +100,13 @@ func (c *Config) rotationFor(sandbox string) (maxSize int64, keep int) {
 type access struct {
 	Time    time.Time `json:"time"`
 	Sandbox string    `json:"sandbox"` // "host" for the host's listener
-	Method  string    `json:"method"`
-	Host    string    `json:"host"` // host:port
-	Verdict string    `json:"verdict"`
-	Secrets []string  `json:"secrets,omitzero"` // names swapped in
+	// Program is the host program that called, by its file's name, or
+	// "unknown": a hint (caller.go). None on a sandbox's line.
+	Program string   `json:"program,omitzero"`
+	Method  string   `json:"method"`
+	Host    string   `json:"host"` // host:port
+	Verdict string   `json:"verdict"`
+	Secrets []string `json:"secrets,omitzero"` // names swapped in
 	// TLS is a database or broker relay's upstream TLS version ("1.2",
 	// "1.3") on a session's open and close lines; none for a plain one.
 	TLS    string `json:"tls,omitzero"`
@@ -120,13 +125,16 @@ type access struct {
 	Check        string `json:"check,omitzero"`
 	CheckKeyless bool   `json:"check_keyless,omitzero"`
 
-	start time.Time
+	start  time.Time
+	caller *caller // Program's lookup, for the host's
 	// bodySkip is why a body the request's bindings declare a field in
 	// wasn't inspected: the answer says so (Proxy-Status).
 	bodySkip string
 }
 
-func (p *Proxy) entry(sandbox, method, host, port string) *access {
+// entry starts the line of a call to host:port; ctx is its connection's,
+// which knows the program behind it.
+func (p *Proxy) entry(ctx context.Context, sandbox, method, host, port string) *access {
 	sandbox = sandboxLabel(sandbox)
 	if !hostname.Valid(host) {
 		host = "(invalid)" // whatever a client typed there stays out
@@ -134,7 +142,7 @@ func (p *Proxy) entry(sandbox, method, host, port string) *access {
 	if !validPort(port) {
 		port = "0"
 	}
-	return &access{Sandbox: sandbox, Method: logMethod(method), Host: net.JoinHostPort(host, port), start: time.Now()}
+	return &access{Sandbox: sandbox, Method: logMethod(method), Host: net.JoinHostPort(host, port), start: time.Now(), caller: callerOf(ctx)}
 }
 
 // sandboxLabel names a listener in the logs: the sandbox, or "host".
@@ -248,8 +256,9 @@ type accessLog struct {
 	log     *slog.Logger
 	mu      sync.Mutex
 	files   map[string]*logFile
-	cfg     *Config // for rotation; nil: the defaults
-	stopped bool    // by stop: later lines are dropped, no file reopened
+	held    atomic.Int64 // lines waiting for their program's name
+	cfg     *Config      // for rotation; nil: the defaults
+	stopped bool         // by stop: later lines are dropped, no file reopened
 }
 
 // setConfig makes the next writes rotate as cfg says.
@@ -331,12 +340,29 @@ func accessFile(dir, sandbox string) string {
 	return filepath.Join(dir, "access-"+sandbox+".log")
 }
 
+// write logs a as it is now. A host program's line may reach the file a
+// moment later, once the program's name is known (caller.go).
 func (l *accessLog) write(a *access) {
 	if l == nil {
 		return
 	}
 	a.Time = time.Now().UTC()
 	a.MS = time.Since(a.start).Milliseconds()
+	if a.Sandbox != "host" {
+		l.put(a)
+		return
+	}
+	line := *a // the caller of write goes on with a
+	l.held.Add(1)
+	a.caller.whenKnown(func(program string) {
+		defer l.held.Add(-1)
+		line.Program = program
+		l.put(&line)
+	})
+}
+
+// put appends a's line to its file.
+func (l *accessLog) put(a *access) {
 	b, err := json.Marshal(a)
 	if err != nil {
 		return
@@ -454,11 +480,15 @@ func rotate(path string, keep int) error {
 // rotated is the name of path's i-th older file.
 func rotated(path string, i int) string { return path + "." + strconv.Itoa(i) }
 
-// stop closes the files for good: a line written later is dropped
+// stop closes the files for good, the held lines written: a line written later is dropped
 // (shutdown). close alone lets the next line reopen its file.
 func (l *accessLog) stop() {
 	if l == nil {
 		return
+	}
+	// Twice, so a line held to the very end is still written.
+	for end := time.Now().Add(2 * callerWait); l.held.Load() > 0 && time.Now().Before(end); {
+		time.Sleep(time.Millisecond)
 	}
 	l.mu.Lock()
 	l.stopped = true

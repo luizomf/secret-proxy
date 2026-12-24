@@ -3,6 +3,7 @@ package app
 import (
 	"cmp"
 	"fmt"
+	"math"
 	"net"
 	"net/netip"
 	"slices"
@@ -26,10 +27,10 @@ const watchMaxRows = 500
 
 // watchKey is what makes two calls the same row.
 type watchKey struct {
-	who, host, detail string
-	kind              watchKind
-	status            int    // 400 and up; 0 for the rest, which all went well
-	check             string // checkNote
+	who, program, host, detail string
+	kind                       watchKind
+	status                     int    // 400 and up; 0 for the rest, which all went well
+	check                      string // checkNote
 }
 
 type watchRow struct {
@@ -78,7 +79,7 @@ func (m *watchModel) add(recs []record) {
 }
 
 func (m *watchModel) addOne(a access) {
-	k := watchKey{who: a.Sandbox, host: a.Host, detail: watchDetail(a), kind: kindOf(a), check: checkNote(a)}
+	k := watchKey{who: a.Sandbox, program: a.Program, host: a.Host, detail: watchDetail(a), kind: kindOf(a), check: checkNote(a)}
 	if a.Status >= 400 {
 		k.status = a.Status
 	}
@@ -161,9 +162,10 @@ func (m *watchModel) closeOne(k watchKey, began time.Time, ms int64) {
 	}
 }
 
-// sameSession: a close may say more than its open did (a reason).
+// sameSession: the close o may say more than its open k did (a reason, or
+// the program, when the open was logged before its lookup ended).
 func (k watchKey) sameSession(o watchKey) bool {
-	return k.who == o.who && k.host == o.host && k.kind == o.kind
+	return k.who == o.who && (k.program == o.program || k.program == callerUnknown) && k.host == o.host && k.kind == o.kind
 }
 
 func (r *watchRow) close(i int, ms int64, batch int) {
@@ -270,7 +272,7 @@ func looksLikeID(s string) bool {
 
 // watchPlainLine is one log line for a pipe.
 func watchPlainLine(a access) string {
-	cols := []string{a.Time.Local().Format("01-02 15:04:05"), watchLooks[kindOf(a)].name, callName(a.Sandbox, a.Host)}
+	cols := []string{a.Time.Local().Format("01-02 15:04:05"), watchLooks[kindOf(a)].name, callName(a.Sandbox, a.Program, a.Host)}
 	if d := watchDetail(a); d != "" {
 		cols = append(cols, d)
 	}
@@ -288,22 +290,32 @@ func watchPlainLine(a access) string {
 	return strings.Join(cols, "  ")
 }
 
-// callName is who called what: "NAME > host" for a sandbox, the host
-// alone for the host's own programs.
-func callName(who, host string) string {
-	if who == "host" {
-		return shownHost(host)
-	}
-	return safeText(who) + " > " + shownHost(host)
+// callName is who called what: "NAME > host" for a sandbox, "(PROGRAM)
+// host" for one of the host's own: its socket proves the first, while the
+// second is a hint (caller.go). A line from before programs were logged
+// has the host alone.
+func callName(who, program, host string) string {
+	return callFrom(who, program, math.MaxInt) + shownHost(host)
 }
 
-// fitCall is callName in w columns: the sandbox keeps up to a third of
-// them, and the host is what gets cut.
-func fitCall(who, host string, w int) string {
-	if name := callName(who, host); who == "host" || utf8.RuneCountInString(name) <= w {
-		return cutLeft(name, w)
+// callFrom is callName up to the host, the name cut at w columns.
+func callFrom(who, program string, w int) string {
+	switch {
+	case who != "host":
+		return cutRight(safeText(who), w) + " > "
+	case program != "":
+		return "(" + cutRight(safeText(program), w) + ") "
 	}
-	from := cutRight(safeText(who), w/3) + " > "
+	return ""
+}
+
+// fitCall is callName in w columns: the sandbox or program keeps up to a
+// third of them, and the host is what gets cut.
+func fitCall(who, program, host string, w int) string {
+	if name := callName(who, program, host); utf8.RuneCountInString(name) <= w {
+		return name
+	}
+	from := callFrom(who, program, w/3)
 	return cutRight(from, w) + cutLeft(shownHost(host), w-utf8.RuneCountInString(from))
 }
 
@@ -606,7 +618,7 @@ func (m *watchModel) rowLines(r *watchRow, w int, now time.Time) [][]span {
 		hostW := max(w-left-6, 0)
 		detailW := max(w-left-12, 0)
 		return [][]span{
-			{{clock + " ", timeSGR}, {look.mark + " ", look.sgr}, {padRight(fitCall(r.who, r.host, hostW), hostW), hostSGR}, {padLeft(count, 6), sgrDim}},
+			{{clock + " ", timeSGR}, {look.mark + " ", look.sgr}, {padRight(fitCall(r.who, r.program, r.host, hostW), hostW), hostSGR}, {padLeft(count, 6), sgrDim}},
 			{{strings.Repeat(" ", left), ""}, {padRight(cutRight(detail, detailW-len(more))+more, detailW), detailSGR}, {padLeft(status, 5), statusSGR}, {padLeft(took, 7), sgrDim}},
 		}
 	}
@@ -616,7 +628,7 @@ func (m *watchModel) rowLines(r *watchRow, w int, now time.Time) [][]span {
 	return [][]span{{
 		{clock + " ", timeSGR},
 		{look.mark + " ", look.sgr},
-		{padRight(fitCall(r.who, r.host, hostW), hostW) + "  ", hostSGR},
+		{padRight(fitCall(r.who, r.program, r.host, hostW), hostW) + "  ", hostSGR},
 		{padRight(cutRight(detail, detailW-len(more))+more, detailW), detailSGR},
 		{padLeft(status, 5), statusSGR},
 		{padLeft(took, 7), sgrDim},

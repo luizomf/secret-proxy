@@ -28,7 +28,8 @@ and how long it took. q or Ctrl+C leaves (Ctrl+Z does nothing).
   ┄  tunnel, unread     !  failed     ✗  refused by the proxy
 
 The same call again within a minute stays one row, with a count (×N). A
-sandbox's calls read "NAME > host"; your own programs' show the host alone.
+sandbox's calls read "NAME > host"; your own programs' "(program) host",
+the program's file name: a hint, "unknown" when it left too soon to tell.
   -sandbox   a sandbox's name, or "host" for the host's own clients
   -verdict   passthrough, swapped, blocked or failed
   -since     how far back the first screen looks (default 1h)
