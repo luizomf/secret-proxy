@@ -4,7 +4,8 @@
 // tree, symlinks as their target string (never through them), plus the
 // author, committer and message of each commit not yet on origin/HEAD.
 // -history also reads every ref's commits (merges against their first
-// parent), ref names and annotated tags.
+// parent), ref names, and what a ref names that isn't a commit: annotated
+// tags, files, folders.
 //
 // The names never enter the repo: they live in a list outside it, one
 // case-insensitive Go regexp per line (blank lines and # comments skipped).
@@ -21,7 +22,8 @@
 // -pushed reads git's pre-push lines on standard input and scans what each
 // push would publish instead: the commits' authors, messages and diffs
 // (for a new branch, the commits no remote ref has), an annotated tag's
-// name, tagger and message, and the ref names.
+// name, tagger and message, a tagged file's or folder's content, and the
+// ref names.
 //
 // -github scans the text written on GitHub instead (github.go): the open
 // issues and pull requests (-all: every one; or the numbers given), with
@@ -84,7 +86,7 @@ type options struct {
 func main() {
 	dir := flag.String("dir", ".", "the checkout to scan")
 	require := flag.Bool("require", false, "fail when there is no private list (LEAK_REQUIRE=1 does the same)")
-	history := flag.Bool("history", false, "also scan every ref's commits, ref names and annotated tags")
+	history := flag.Bool("history", false, "also scan every ref's commits, ref names, annotated tags and tagged files")
 	stdin := flag.Bool("stdin", false, "scan standard input instead of the repo")
 	remind := flag.Bool("remind", false, "only say SKIPPED again when there is no list (the end of just check)")
 	pushed := flag.Bool("pushed", false, "scan what a push publishes, from git's pre-push lines on standard input")
@@ -406,7 +408,7 @@ func (s *scanner) entries(args ...string) ([]entry, error) {
 	return es, nil
 }
 
-// blobs reads objects through one git cat-file --batch.
+// blobs reads objects of any kind through one git cat-file --batch.
 func (s *scanner) blobs(oids []string) (map[string][]byte, error) {
 	got := map[string][]byte{}
 	if len(oids) == 0 {
@@ -445,7 +447,8 @@ func (s *scanner) blobs(oids []string) (map[string][]byte, error) {
 	}
 }
 
-// commits scans each commit's author, committer and message in revs.
+// commits scans each commit's author, committer, message and other headers
+// in revs.
 func (s *scanner) commits(revs ...string) error {
 	args := append([]string{"log", "--format=%x00%h%n%an%n%ae%n%cn%n%ce%n%B"}, revs...)
 	out, err := s.output(args...)
@@ -470,11 +473,60 @@ func (s *scanner) commits(revs ...string) error {
 			s.scan("commit "+string(h)+" message", parts[4])
 		}
 	}
+	return s.headers(revs...)
+}
+
+// headers scans what the commits in revs carry in their other headers, which
+// git log doesn't show: a merged signed tag, whole, in the merge's
+// mergetag; a signature; whatever else a tool wrote there.
+func (s *scanner) headers(revs ...string) error {
+	out, err := s.output(append([]string{"rev-list"}, revs...)...)
+	if err != nil {
+		return err
+	}
+	oids := strings.Fields(string(out))
+	raw, err := s.blobs(oids)
+	if err != nil {
+		return err
+	}
+	for _, oid := range oids {
+		head, _, _ := bytes.Cut(raw[oid], []byte("\n\n"))
+		lines := bytes.Split(head, []byte("\n"))
+		var key string
+		var merged [][]byte
+		for i, l := range lines {
+			// A value's further lines start with a space. The lines keep
+			// their places: a hit's number is cat-file's.
+			v, more := bytes.CutPrefix(l, []byte(" "))
+			if !more {
+				k, first, _ := bytes.Cut(l, []byte(" "))
+				key, v = string(k), first
+				if key == "mergetag" {
+					merged = append(merged, nil)
+				}
+			}
+			lines[i] = nil
+			switch key {
+			case "tree", "parent", "author", "committer": // ids, and the names git log gave
+			case "mergetag":
+				last := len(merged) - 1
+				merged[last] = append(append(merged[last], v...), '\n')
+			default:
+				lines[i] = v
+			}
+		}
+		s.scan(fmt.Sprintf("commit %.12s headers (git cat-file commit %.12s)", oid, oid), bytes.Join(lines, []byte("\n")))
+		for _, tag := range merged {
+			if _, err := s.tagText(fmt.Sprintf("commit %.12s mergetag (git cat-file commit %.12s)", oid, oid), tag); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
 // history scans every commit's diff (a merge's against its first parent),
-// every ref name and every annotated tag.
+// every ref name and every ref's object that isn't a commit.
 func (s *scanner) history() error {
 	if err := s.diffs("--all"); err != nil {
 		return err
@@ -488,13 +540,15 @@ func (s *scanner) history() error {
 			s.name(r, "ref", i+1, "git for-each-ref --format='%(refname)'")
 		}
 	}
-	tags, err := s.output("for-each-ref", "refs/tags", "--format=%00%(objecttype)%0a%(taggername)%0a%(taggeremail)%0a%(contents)")
+	objects, err := s.output("for-each-ref", "--format=%(objectname)")
 	if err != nil {
 		return err
 	}
-	for i, t := range bytes.Split(tags, []byte{0})[1:] {
-		if kind, body, _ := bytes.Cut(t, []byte("\n")); string(kind) == "tag" {
-			s.scan(fmt.Sprintf("tag %d (git for-each-ref refs/tags | sed -n %dp) tagger and message", i+1, i+1), body)
+	oids := strings.Fields(string(objects))
+	slices.Sort(oids)
+	for _, oid := range slices.Compact(oids) {
+		if err := s.object(oid); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -545,42 +599,92 @@ func (s *scanner) diffs(revs ...string) error {
 	return nil
 }
 
-// tag scans the annotated tag oid names, and the ones it tags in turn: each
-// one's own name, tagger and message. Anything else has none to scan.
-func (s *scanner) tag(oid string) error {
+// object scans what a ref names, oid, when it isn't a commit, which commits
+// and diffs read: an annotated tag and what it tags in turn, a file's
+// content, a folder's paths and files.
+func (s *scanner) object(oid string) error {
 	for {
-		kind, err := s.output("cat-file", "-t", oid)
-		if err != nil || strings.TrimSpace(string(kind)) != "tag" {
-			return err
-		}
-		body, err := s.output("cat-file", "tag", oid)
+		out, err := s.output("cat-file", "-t", oid)
 		if err != nil {
 			return err
 		}
-		head, message, _ := bytes.Cut(body, []byte("\n\n"))
-		lines := bytes.Split(head, []byte("\n"))
-		target, ok := bytes.CutPrefix(lines[0], []byte("object "))
-		if !ok {
-			return fmt.Errorf("tag object %.12s doesn't start with the object it tags", oid)
-		}
-		label := fmt.Sprintf("tag object %.12s (git cat-file tag %.12s)", oid, oid)
-		lines[0] = nil
-		for i, l := range lines {
-			// Each name alone, so a pattern's ^ and $ work. The lines keep
-			// their places: a hit's number is cat-file's.
-			if name, ok := bytes.CutPrefix(l, []byte("tag ")); ok {
-				lines[i] = name
+		switch kind := strings.TrimSpace(string(out)); kind {
+		case "commit":
+			return nil
+		case "blob":
+			b, err := s.output("cat-file", "blob", oid)
+			if err != nil {
+				return err
 			}
-			if who, ok := bytes.CutPrefix(l, []byte("tagger ")); ok {
-				name, rest, _ := bytes.Cut(who, []byte(" <"))
-				email, _, _ := bytes.Cut(rest, []byte("> "))
-				s.scan(label+" tagger name", name)
-				s.scan(label+" tagger email", email)
+			s.scan(fmt.Sprintf("tagged blob %.12s (git cat-file blob %.12s)", oid, oid), b)
+			return nil
+		case "tree":
+			return s.tree(oid)
+		case "tag":
+			b, err := s.output("cat-file", "tag", oid)
+			if err != nil {
+				return err
 			}
+			if oid, err = s.tagText(fmt.Sprintf("tag object %.12s (git cat-file tag %.12s)", oid, oid), b); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("object %.12s is a %q, which this can't read", oid, kind)
 		}
-		s.scan(label, slices.Concat(bytes.Join(lines, []byte("\n")), []byte("\n\n"), message))
-		oid = string(target)
 	}
+}
+
+// tree scans every path and file of a tree no commit has to name.
+func (s *scanner) tree(oid string) error {
+	es, err := s.entries("ls-tree", "-r", "-t", "-z", "--full-tree", oid) // -t: a folder may be empty
+	if err != nil {
+		return err
+	}
+	files := func(e entry) bool { return e.mode != "160000" && e.mode != "040000" }
+	var oids []string
+	for _, e := range es {
+		if files(e) {
+			oids = append(oids, e.oid)
+		}
+	}
+	blobs, err := s.blobs(oids)
+	if err != nil {
+		return err
+	}
+	for i, e := range es {
+		label := s.name(e.path, fmt.Sprintf("tagged tree %.12s entry", oid), i+1, fmt.Sprintf("git ls-tree -r -t --full-tree --name-only %.12s", oid))
+		if files(e) {
+			s.scan(fmt.Sprintf("tagged tree %.12s: %s", oid, label), blobs[e.oid])
+		}
+	}
+	return nil
+}
+
+// tagText scans an annotated tag's own name, tagger and message, and returns
+// the object it tags.
+func (s *scanner) tagText(label string, body []byte) (target string, err error) {
+	head, message, _ := bytes.Cut(body, []byte("\n\n"))
+	lines := bytes.Split(head, []byte("\n"))
+	oid, ok := bytes.CutPrefix(lines[0], []byte("object "))
+	if !ok {
+		return "", fmt.Errorf("%s doesn't start with the object it tags", label)
+	}
+	lines[0] = nil
+	for i, l := range lines {
+		// Each name alone, so a pattern's ^ and $ work. The lines keep
+		// their places: a hit's number is the tag's.
+		if name, ok := bytes.CutPrefix(l, []byte("tag ")); ok {
+			lines[i] = name
+		}
+		if who, ok := bytes.CutPrefix(l, []byte("tagger ")); ok {
+			name, rest, _ := bytes.Cut(who, []byte(" <"))
+			email, _, _ := bytes.Cut(rest, []byte("> "))
+			s.scan(label+" tagger name", name)
+			s.scan(label+" tagger email", email)
+		}
+	}
+	s.scan(label, slices.Concat(bytes.Join(lines, []byte("\n")), []byte("\n\n"), message))
+	return string(oid), nil
 }
 
 // pushed scans what a push publishes, from git's pre-push lines:
@@ -604,7 +708,7 @@ func (s *scanner) pushed(in io.Reader) error {
 		if strings.Trim(f[1], "0") == "" {
 			continue // a deletion publishes nothing
 		}
-		if err := s.tag(f[1]); err != nil {
+		if err := s.object(f[1]); err != nil {
 			return err
 		}
 		// What no remote has yet: a rebased branch's force-push brings

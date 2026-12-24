@@ -305,7 +305,123 @@ func TestHistory(t *testing.T) {
 	w.git(w.repo, "branch", "feature/zorblax")
 	w.git(w.repo, "tag", "-a", "v1", "-m", "release for quuxcorp")
 	out, code = w.scan(nil, "-history")
-	want(t, out, code, 1, "'s name matches the list, line 3 (see it: git for-each-ref", "tag 1 (git for-each-ref refs/tags | sed -n 1p) tagger and message:")
+	want(t, out, code, 1, "'s name matches the list, line 3 (see it: git for-each-ref", "leak-scan: tag object ")
+}
+
+// Whatever a ref or a commit carries besides files and messages is read:
+// by -pushed before it goes out, by -history wherever it already is.
+func TestTaggedObjectsAndMergedTags(t *testing.T) {
+	pushed := func(w *world, ref string) (string, int) {
+		w.t.Helper()
+		line := "refs/tags/v1 " + strings.TrimSpace(w.git(w.repo, "rev-parse", ref)) + " refs/tags/v1 " + strings.Repeat("0", 40) + "\n"
+		cmd := exec.Command(bin, "-pushed")
+		cmd.Dir, cmd.Env, cmd.Stdin = w.repo, w.env, strings.NewReader(line)
+		out, _ := cmd.CombinedOutput()
+		return string(out), cmd.ProcessState.ExitCode()
+	}
+	object := func(w *world, stdin string, args ...string) string {
+		w.t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir, cmd.Env, cmd.Stdin = w.repo, w.env, strings.NewReader(stdin)
+		out, err := cmd.Output()
+		if err != nil {
+			w.t.Fatalf("git %v: %v", args, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	// merged is a merge of a signed tag, which embeds the tag, whose ref is
+	// gone afterwards. Git embeds what has a signature's first line.
+	merged := func(w *world, tagger, tag, msg string) {
+		w.git(w.repo, "checkout", "-q", "-b", "side")
+		w.commit(map[string]string{"s.txt": "fine\n"}, "side work")
+		w.git(w.repo, "-c", "user.name="+tagger, "tag", "-a", tag, "-m", "a release", "-m", msg, "-m", "-----BEGIN PGP SIGNATURE-----")
+		w.git(w.repo, "checkout", "-q", "main")
+		w.git(w.repo, "merge", "-q", "--no-ff", "-m", "merge the release", tag)
+		w.git(w.repo, "tag", "-d", tag)
+		if !strings.Contains(w.git(w.repo, "cat-file", "commit", "HEAD"), "\nmergetag object ") {
+			w.t.Fatal("git embedded no tag")
+		}
+	}
+	for _, c := range []struct {
+		name  string
+		setup func(w *world) string // the ref to push
+		part  string                // "": nothing private in it
+	}{
+		{"clean blob", func(w *world) string {
+			w.git(w.repo, "tag", "x", object(w, "fine\n", "hash-object", "-w", "--stdin"))
+			return "x"
+		}, ""},
+		{"clean tree", func(w *world) string { w.git(w.repo, "tag", "x", "HEAD^{tree}"); return "x" }, ""},
+		{"clean merged tag", func(w *world) string { merged(w, "Test", "v0", "thanks"); return "main" }, ""},
+		{"blob", func(w *world) string {
+			w.git(w.repo, "tag", "x", object(w, "fine\nzorblax\n", "hash-object", "-w", "--stdin"))
+			return "x"
+		}, ":2 matches"},
+		{"annotated tag of a blob", func(w *world) string {
+			w.git(w.repo, "tag", "-a", "x", "-m", "fine", object(w, "zorblax\n", "hash-object", "-w", "--stdin"))
+			return "x"
+		}, "tagged blob "},
+		{"file in a tree", func(w *world) string {
+			blob := object(w, "zorblax\n", "hash-object", "-w", "--stdin")
+			sub := object(w, "100644 blob "+blob+"\tf\n", "mktree")
+			w.git(w.repo, "tag", "x", object(w, "040000 tree "+sub+"\tdir\n", "mktree"))
+			return "x"
+		}, "dir/f"},
+		{"path in a tree", func(w *world) string {
+			blob := object(w, "fine\n", "hash-object", "-w", "--stdin")
+			w.git(w.repo, "tag", "x", object(w, "100644 blob "+blob+"\tzorblax\n", "mktree"))
+			return "x"
+		}, "'s name matches"},
+		{"empty folder in a tree", func(w *world) string {
+			w.git(w.repo, "tag", "x", object(w, "040000 tree "+object(w, "", "mktree")+"\tzorblax\n", "mktree"))
+			return "x"
+		}, "'s name matches"},
+		{"tag of a tag", func(w *world) string {
+			w.git(w.repo, "tag", "-a", "inner", "-m", "for zorblax")
+			w.git(w.repo, "tag", "-a", "x", "-m", "fine", "inner")
+			w.git(w.repo, "tag", "-d", "inner")
+			return "x"
+		}, "tag object "},
+		{"tag object's own name", func(w *world) string {
+			w.git(w.repo, "tag", "-a", "zorblax", "-m", "fine")
+			w.git(w.repo, "tag", "x", "zorblax")
+			w.git(w.repo, "tag", "-d", "zorblax")
+			return "x"
+		}, "tag object "},
+		{"merged tag's message", func(w *world) string { merged(w, "Test", "v0", "thanks to zorblax"); return "main" }, " mergetag "},
+		{"merged tag's name", func(w *world) string { merged(w, "Test", "zorblax", "thanks"); return "main" }, " mergetag "},
+		{"merged tag's tagger", func(w *world) string { merged(w, "zorblax", "v0", "thanks"); return "main" }, " mergetag "},
+		{"a header git doesn't know", func(w *world) string {
+			raw := w.git(w.repo, "cat-file", "commit", "HEAD")
+			head, msg, _ := strings.Cut(raw, "\n\n")
+			c := object(w, head+"\nx-note fine\n zorblax\n\n"+msg, "hash-object", "-w", "-t", "commit", "--stdin")
+			w.git(w.repo, "update-ref", "refs/heads/odd", c)
+			return "odd"
+		}, " headers "},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWorld(t)
+			w.commit(map[string]string{"a.txt": "fine\n"}, "start")
+			ref := c.setup(w)
+			if c.part != "" {
+				write(t, w.list, "^zorblax$\n\\bzorblax\\b\n") // each name alone, too
+			}
+			for mode, scan := range map[string]func() (string, int){
+				"-pushed":  func() (string, int) { return pushed(w, ref) },
+				"-history": func() (string, int) { return w.scan(nil, "-history") },
+			} {
+				out, code := scan()
+				if c.part == "" {
+					want(t, mode+": "+out, code, 0, "clean")
+					continue
+				}
+				want(t, mode+": "+out, code, 1, c.part)
+				if strings.Contains(strings.ToLower(out), "zorblax") {
+					t.Errorf("%s names a private name:\n%s", mode, out)
+				}
+			}
+		})
+	}
 }
 
 func TestStdin(t *testing.T) {

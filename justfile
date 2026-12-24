@@ -47,7 +47,7 @@ lint-baseline:
 
 # The list: $LEAK_DENYLIST, else .leak-denylist at the main checkout's root
 # (gitignored), one case-insensitive Go regexp per line. -history also scans
-# every commit's message and diff on every ref; -require fails without a list.
+# every commit's message and diff on every ref, and tagged objects; -require fails without a list.
 # fail on private names (hosts, users, home domains) in tracked files and unpushed commit messages
 leak-scan *args:
     go run ./deploy/leak-scan "$@"
@@ -82,10 +82,10 @@ gh-post *args:
 
 # The hook reads what each push publishes (its commits' authors, messages
 # and diffs; for a new branch, the commits no remote ref has; an annotated
-# tag's name, tagger and message; the ref names) and refuses the push on a
-# private name or when it can't check, list required. It builds leak-scan
-# from the main checkout, so every worktree of this repo gets the same
-# guard; install it once the list is in place.
+# tag's name, tagger and message; a tagged file or folder; the ref names)
+# and refuses the push on a private name or when it can't check, list
+# required. It builds leak-scan from the main checkout, so every worktree
+# of this repo gets the same guard; install it once the list is in place.
 # It refuses to replace a hook it didn't write, or to write outside this
 # repo's git dir (core.hooksPath).
 # install a pre-push hook that refuses a push naming something private
