@@ -34,7 +34,8 @@ check:
     go run ./deploy/leak-scan -remind  # SKIPPED again at the end, where it's seen
 
 # The rig (real third-party servers behind the proxy, in Docker) goes beside
-# the tests; on a Mac those are also every test on Linux, in a container, and
+# the tests where there are cores for both, after them on a small machine; on
+# a Mac those are also every test on Linux, in a container, and
 # the gated capture's, one after the other: each fills the cores by itself.
 # every test (part of check)
 check-tests:
@@ -44,7 +45,7 @@ check-tests:
     if test "$(uname)" = Darwin; then
       tests="$tests && just check-linux && go test -tags capturemac -count=1 -run 'Capture|PF|PCB|Natlook|Supervisor|TooMany|OriginalDst|CheckRoot' ./internal/capture ./internal/app"
     fi
-    printf '%s\n' "tests: $tests" "rig: just rig" | deploy/side-by-side
+    printf '%s\n' "tests: $tests" "rig: just rig" | deploy/side-by-side "$(($(getconf _NPROCESSORS_ONLN) < 8 ? 1 : 2))"
 
 # gofumpt and goimports over the tree, as check wants it
 fmt:

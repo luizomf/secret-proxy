@@ -18,5 +18,6 @@ app-$letters: $test -run '^Test[$letters]' ./internal/app"
 done
 list="$list
 app-rest: $test -skip '^Test[$(IFS=; echo "${named[*]}")]' ./internal/app"
-cores=$(getconf _NPROCESSORS_ONLN)
-deploy/side-by-side "$((cores > 2 ? cores : 2))" <<<"$list"
+# Half the cores: some tests time what they do, and four parts on four cores
+# made two of them fail.
+deploy/side-by-side "$((($(getconf _NPROCESSORS_ONLN) + 1) / 2))" <<<"$list"
