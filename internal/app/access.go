@@ -362,7 +362,6 @@ func (l *accessLog) write(a *access) {
 	l.held.Add(1)
 	a.caller.whenKnown(func(program string, pid int) {
 		defer l.held.Add(-1)
-		defer l.recovered()
 		line.Program = program
 		if line.wantPID {
 			line.PID = pid
@@ -371,21 +370,22 @@ func (l *accessLog) write(a *access) {
 	})
 }
 
-// recovered, deferred, stops a panic in writing a line: a bug there costs
-// the line, never the call, and says so in the proxy's log, at most once a
-// minute.
+// recovered, deferred by put, stops a panic in writing a line, any line: a
+// bug there costs the line, never the call or (where nothing above recovers)
+// the proxy, and says so in the proxy's log, at most once a minute.
 func (l *accessLog) recovered() {
 	v := recover()
 	if v == nil {
 		return
 	}
 	if ok, more := l.broken.allowN(time.Now(), 1, time.Minute); ok {
-		l.log.Error("access log panic: a line is lost", "panic", fmt.Sprint(v), "more_since_last", more, "stack", string(debug.Stack()))
+		l.log.Error("access log panic: a line is lost", "panic", clip(fmt.Sprint(v)), "more_since_last", more, "stack", string(debug.Stack()))
 	}
 }
 
 // put appends a's line to its file.
 func (l *accessLog) put(a *access) {
+	defer l.recovered() // first, so it runs last, l.mu free
 	b, err := json.Marshal(a)
 	if err != nil {
 		return

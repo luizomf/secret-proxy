@@ -982,8 +982,8 @@ func shortList(l []string) string {
 }
 
 // minStopTimeout is the least stop timeout doctor asks a service unit
-// for: all that Close may wait, which is stopWait for requests in flight
-// (a token renewal among them), flushWait for a last write of a rotated
+// for, the sum of Close's own waits: stopWait for requests in flight (a
+// token renewal among them), flushWait before a last write of a rotated
 // value and heldWait for the access log's held lines. The units setup
 // writes give 45 s; a LaunchAgent installed before that allowance gets
 // launchd's own default, which is shorter.

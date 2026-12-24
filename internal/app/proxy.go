@@ -714,7 +714,8 @@ func (p *Proxy) untrackHijacked(c net.Conn) {
 	p.closeMu.Unlock()
 }
 
-// flushWait is how long Close tries to store the rotated values left over.
+// flushWait is how long Close waits for the locks of the rotated values
+// still to store. The store's own time limits come on top.
 const flushWait = 5 * time.Second
 
 // Close stops the sandbox listeners, ends every tunnel and intercepted

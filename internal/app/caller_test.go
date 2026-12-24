@@ -229,29 +229,33 @@ func TestCallerHeldToTheEnd(t *testing.T) {
 }
 
 // A bug in writing a line says so in the proxy's log, once a minute, and
-// goes no further, whether the line was held or not.
+// goes no further: a host's line, held or not, and a sandbox's.
 func TestAccessLogWritePanicIsLogged(t *testing.T) {
 	found := make(chan struct{})
-	for name, c := range map[string]*caller{
-		"held":     startCaller(func() (string, int, error) { <-found; return "/bin/tool", 1, nil }),
-		"not held": nil,
+	for _, c := range []struct {
+		name, sandbox string
+		caller        *caller
+	}{
+		{"held", "host", startCaller(func() (string, int, error) { <-found; return "/bin/tool", 1, nil })},
+		{"not held", "host", nil},
+		{"sandbox", "box", nil},
 	} {
 		var buf syncBuffer
 		l := newAccessLog(t.TempDir(), slog.New(slog.NewJSONHandler(&buf, nil)))
 		l.files = nil // the first line's file has no map to go in: a panic
 		for range 3 {
-			l.write(&access{Sandbox: "host", start: time.Now(), caller: c})
+			l.write(&access{Sandbox: c.sandbox, start: time.Now(), caller: c.caller})
 		}
-		if name == "held" {
+		if c.name == "held" {
 			close(found)
 		}
 		l.stop()
 		if n := l.held.Load(); n != 0 {
-			t.Errorf("%s: %d lines still count as held", name, n)
+			t.Errorf("%s: %d lines still count as held", c.name, n)
 		}
 		out := buf.String()
-		if strings.Count(out, "access log panic") != 1 || !strings.Contains(out, "nil map") || !strings.Contains(out, "access.go") {
-			t.Errorf("%s: the proxy's log should name the panic and its place once: %q", name, out)
+		if strings.Count(out, "access log panic") != 1 || !strings.Contains(out, "nil map") || !strings.Contains(out, "(*accessLog).put(") {
+			t.Errorf("%s: the proxy's log should name the panic and its place once: %q", c.name, out)
 		}
 	}
 }
