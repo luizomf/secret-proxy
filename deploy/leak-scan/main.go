@@ -20,7 +20,8 @@
 //
 // -pushed reads git's pre-push lines on standard input and scans what each
 // push would publish instead: the commits' authors, messages and diffs
-// (for a new branch, the commits no remote ref has) and the ref names.
+// (for a new branch, the commits no remote ref has), an annotated tag's
+// name, tagger and message, and the ref names.
 //
 // -github scans the text written on GitHub instead (github.go): the open
 // issues and pull requests (-all: every one; or the numbers given), with
@@ -543,6 +544,29 @@ func (s *scanner) diffs(revs ...string) error {
 	return nil
 }
 
+// tag scans the annotated tag oid names, and the ones it tags in turn: each
+// one's own name, tagger and message. Anything else has none to scan.
+func (s *scanner) tag(oid string) error {
+	for {
+		kind, err := s.output("cat-file", "-t", oid)
+		if err != nil || strings.TrimSpace(string(kind)) != "tag" {
+			return err
+		}
+		body, err := s.output("cat-file", "tag", oid)
+		if err != nil {
+			return err
+		}
+		lines := bytes.SplitN(body, []byte("\n"), 3) // "object <oid>", "type <kind>", the rest
+		target, ok := bytes.CutPrefix(lines[0], []byte("object "))
+		if !ok || len(lines) != 3 {
+			return fmt.Errorf("tag object %.12s doesn't start with the object it tags", oid)
+		}
+		// Two empty lines for those, so a hit's number is cat-file's.
+		s.scan(fmt.Sprintf("tag object %.12s (git cat-file tag %.12s)", oid, oid), append([]byte("\n\n"), lines[2]...))
+		oid = string(target)
+	}
+}
+
 // pushed scans what a push publishes, from git's pre-push lines:
 // "<local ref> <local oid> <remote ref> <remote oid>".
 func (s *scanner) pushed(in io.Reader) error {
@@ -563,6 +587,9 @@ func (s *scanner) pushed(in io.Reader) error {
 		}
 		if strings.Trim(f[1], "0") == "" {
 			continue // a deletion publishes nothing
+		}
+		if err := s.tag(f[1]); err != nil {
+			return err
 		}
 		// What no remote has yet: a rebased branch's force-push brings
 		// main's commits along, and those are published already. Any remote

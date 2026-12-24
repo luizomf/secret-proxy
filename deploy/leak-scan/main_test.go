@@ -570,6 +570,39 @@ func TestPushedRemovalOfPublishedName(t *testing.T) {
 	}
 }
 
+// A release pushes an annotated tag: its name, tagger and message publish
+// too, also when its commit is already on the remote or it tags another tag.
+func TestPushedAnnotatedTag(t *testing.T) {
+	w := newWorld(t)
+	w.commit(map[string]string{"a.txt": "fine\n"}, "start")
+	w.git(w.repo, "update-ref", "refs/remotes/origin/main", "HEAD") // published: only the tag is new
+	pushed := func(tag string) (string, int) {
+		t.Helper()
+		line := "refs/tags/v1 " + strings.TrimSpace(w.git(w.repo, "rev-parse", tag)) + " refs/tags/v1 " + strings.Repeat("0", 40) + "\n"
+		cmd := exec.Command(bin, "-pushed")
+		cmd.Dir, cmd.Env, cmd.Stdin = w.repo, w.env, strings.NewReader(line)
+		out, _ := cmd.CombinedOutput()
+		return string(out), cmd.ProcessState.ExitCode()
+	}
+	w.git(w.repo, "tag", "light")
+	w.git(w.repo, "tag", "-a", "clean", "-m", "first release")
+	w.git(w.repo, "tag", "-a", "message", "-m", "first release", "-m", "thanks to zorblax")
+	w.git(w.repo, "-c", "user.name=zorblax", "tag", "-a", "tagger", "-m", "first release")
+	w.git(w.repo, "tag", "-a", "outer", "-m", "fine", "message")
+	w.git(w.repo, "tag", "-a", "zorblax", "-m", "fine")
+	w.git(w.repo, "tag", "renamed", "zorblax") // pushed under a clean ref, the object keeps its name
+	for _, tag := range []string{"light", "clean"} {
+		out, code := pushed(tag)
+		want(t, out, code, 0)
+	}
+	for _, tag := range []string{"message", "tagger", "outer", "renamed"} {
+		out, code := pushed(tag)
+		if code != 1 || !strings.Contains(out, "leak-scan: tag object ") {
+			t.Errorf("%s: exit %d\n%s", tag, code, out)
+		}
+	}
+}
+
 // A removed or context line is skipped because the commit that added it is
 // read: so that commit's diff must show it whatever the file or config.
 func TestPushedAddedLineAlwaysRead(t *testing.T) {
