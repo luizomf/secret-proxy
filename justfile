@@ -81,10 +81,11 @@ gh-post *args:
     go run ./deploy/leak-scan -post "$@"
 
 # The hook reads what each push publishes (its commits' authors, messages
-# and diffs; for a new branch, the commits no remote ref has; the ref names)
-# and refuses the push on a private name or when it can't check, list
-# required. It builds leak-scan from the main checkout, so every worktree
-# of this repo gets the same guard; install it once the list is in place.
+# and diffs; for a new branch, the commits no remote ref has; an annotated
+# tag's name, tagger and message; the ref names) and refuses the push on a
+# private name or when it can't check, list required. It builds leak-scan
+# from the main checkout, so every worktree of this repo gets the same
+# guard; install it once the list is in place.
 # It refuses to replace a hook it didn't write, or to write outside this
 # repo's git dir (core.hooksPath).
 # install a pre-push hook that refuses a push naming something private
