@@ -49,7 +49,7 @@
 //   - access.go, servelog*.go, status.go: the logs, and the Proxy-Status
 //     header on the proxy's own answers
 //   - commands.go, add.go, manage.go, migrate.go, setup.go, doctor.go,
-//     checkverdict.go, stale.go, logcmd.go: the commands
+//     checkverdict.go, stale.go, logcmd.go, watch*.go: the commands
 //   - sys.go, terminal_*.go, lockfile_*.go: the machine the commands run
 //     on: service manager, terminal, file locks
 package app

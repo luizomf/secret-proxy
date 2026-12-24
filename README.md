@@ -38,7 +38,7 @@ web: `doctor` says how to start it again.
 | `secret-proxy add ACME_API_KEY` | asks where the key goes, then for the key      |
 | `secret-proxy doctor`           | checks everything; each ❌ says how to fix it  |
 | `secret-proxy set ACME_API_KEY` | the key changed? store the new one             |
-| `secret-proxy log -f`           | watch your keys being used                     |
+| `secret-proxy watch`            | watch your keys being used                     |
 
 After `add`, delete the old `export ACME_API_KEY=...` line, put the
 placeholder `add` printed in any `.env` that had the key, and open a new

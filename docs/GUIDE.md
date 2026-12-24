@@ -283,7 +283,7 @@ in a script). Then:
 | Start it again                | `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.secret-proxy.plist` | `systemctl --user start secret-proxy` |
 | See what it did               | `tail -F ~/Library/Logs/secret-proxy.log`                      | `journalctl --user -u secret-proxy -f`     |
 | Every connection, with verdicts | `secret-proxy log` (`-verdict blocked`, `-sandbox NAME`, `-since 6h`) | same                            |
-| Watch connections live        | `secret-proxy log -f` (Ctrl+C stops it)                        | same                                       |
+| Watch connections live        | `secret-proxy watch` (q leaves), or line by line: `secret-proxy log -f` | same                              |
 | What did a sandbox do today?  | `secret-proxy log -summary -sandbox NAME`                      | same                                       |
 | Run one command without it    | `env -u HTTPS_PROXY -u https_proxy -u HTTP_PROXY -u http_proxy CMD` | same                                  |
 | Run one command with it       | `secret-proxy run CMD`                                         | same                                       |
