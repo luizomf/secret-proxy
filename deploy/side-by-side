@@ -18,7 +18,7 @@ if [ -n "${1:-}" ]; then
   mkfifo "$tmp/slots" && exec 3<>"$tmp/slots" || exit 1
   for ((i = 0; i < $1; i++)); do echo >&3; done
 fi
-while IFS= read -r line; do
+while IFS= read -r line || [ -n "$line" ]; do
   [ -n "$line" ] || continue
   i=${#names[@]}
   names+=("${line%%: *}")

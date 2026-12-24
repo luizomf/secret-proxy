@@ -18,7 +18,7 @@ check:
     for a in amd64 arm64; do GOOS=linux GOARCH=$a go vet ./... || exit 1; GOOS=darwin GOARCH=$a go vet ./... || exit 1; GOOS=darwin GOARCH=$a go vet -tags capturemac ./... || exit 1; done  # every arch `build` and `build-capture-mac` ship (a change once broke linux/amd64 alone)
     GOOS=darwin go vet -tags capturemac ./...  # macOS capture's gated build
     go run ./deploy/lintgate  # golangci-lint (.golangci.yml) for macOS, Linux and capturemac: no issue past deploy/lintgate/baseline.txt
-    ! printf '%s\n' 'a: false' 'b: true' | deploy/side-by-side >/dev/null || { echo "side-by-side lets a failure pass: no test below would count"; exit 1; }
+    ! printf 'b: true\na: false' | deploy/side-by-side >/dev/null || { echo "side-by-side lets a failure pass: no test below would count"; exit 1; }
     just check-tests
     if test "$(uname)" = Darwin; then clang -Wall -Wextra -Werror -Wno-deprecated-declarations -fsyntax-only deploy/keychain-helper/secret-proxy-keychain.c; fi
     bash -n deploy/side-by-side && bash -n deploy/test-race && bash -n deploy/export-public && bash -n deploy/keychain-helper/mac-sign && bash -n deploy/capture-rig/rig.sh && bash -n deploy/capture-rig-macos/rig.sh && bash -n deploy/sigv4-rig/rig.sh && bash -n deploy/db-rig/rig.sh && bash -n deploy/db-rig/ldap-mssql.sh && bash -n deploy/mq-rig/rig.sh
@@ -149,7 +149,7 @@ check-linux:
     img="golang:$(awk '/^go /{print $2}' go.mod)"
     caches=(-v secret-proxy-linux-gocache:/cache/build -v secret-proxy-linux-gomod:/cache/mod)
     docker run --rm "${caches[@]}" "$img" chown "$(id -u):$(id -g)" /cache/build /cache/mod  # new volumes are root's
-    out=$(docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e GOCACHE=/cache/build -e GOMODCACHE=/cache/mod -e GOTOOLCHAIN=local \
+    out=$(docker run --rm --init --user "$(id -u):$(id -g)" -e HOME=/tmp -e GOCACHE=/cache/build -e GOMODCACHE=/cache/mod -e GOTOOLCHAIN=local \
       -v "$PWD:/src:ro" "${caches[@]}" -w /src "$img" \
       deploy/test-race 2>&1) || { echo "$out"; exit 1; }
     echo "$out"
