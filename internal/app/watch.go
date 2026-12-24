@@ -33,7 +33,7 @@ sandbox's calls read "NAME > host"; your own programs' show the host alone.
   -verdict   passthrough, swapped, blocked or failed
   -since     how far back the first screen looks (default 1h)
 
-Piped, it prints one plain line per call. It only reads the access logs,
+Piped, it prints the last 50 lines, then each new one, plain. It only reads the access logs,
 which hold no path, query, header or body, and it hides the part of a
 host name that looks like an id or a token ([id]); 'secret-proxy log'
 shows the name whole.`
@@ -183,10 +183,8 @@ func watchPlain(ctx context.Context, o logOpts) error {
 			t.reportBad(o.errOut)
 		}
 		for _, r := range recs {
-			if s := watchPlainLine(r.a); s != "" {
-				if _, err := fmt.Fprintln(o.out, s); err != nil {
-					return err
-				}
+			if _, err := fmt.Fprintln(o.out, watchPlainLine(r.a)); err != nil {
+				return err
 			}
 		}
 		select {
@@ -198,30 +196,57 @@ func watchPlain(ctx context.Context, o logOpts) error {
 	}
 }
 
-// watchStart opens every log near its end and returns the recent lines,
-// with the time from which none is missing.
+// watchStart opens every log near its end and returns the recent lines
+// that match, with the time from which none is missing: -since ago, or
+// later when what was read doesn't go back that far.
 func watchStart(o logOpts) (tails map[string]*tail, recs []record, from time.Time) {
 	tails = map[string]*tail{}
-	from = logNow().Add(-o.since)
-	if o.since <= 0 {
-		from = time.Time{}
+	if o.since > 0 {
+		from = logNow().Add(-o.since)
 	}
+	all := o // the filters come last: how far the lines go back is every line's
+	all.verdict, all.since = "", 0
 	for _, base := range logBases(o.state, o.sandbox) {
 		t := &tail{path: base}
 		tails[base] = t
-		cut := t.openLast(watchTail)
-		got := t.read(o)
-		if cut && len(got) > 0 && got[0].a.Time.After(from) {
+		more := t.openLast(watchTail)
+		var was os.FileInfo
+		if t.f != nil {
+			was, _ = t.f.Stat()
+		}
+		got := t.read(all)
+		if !more && (len(got) == 0 || got[0].a.Time.After(from)) {
+			var older []record
+			older, more = readOlder(base, was, all)
+			got = append(older, got...)
+		}
+		if more && len(got) > 0 && got[0].a.Time.After(from) {
 			from = got[0].a.Time
 		}
 		recs = append(recs, got...)
 	}
-	recs = slices.DeleteFunc(recs, func(r record) bool { return r.a.Time.Before(from) })
+	recs = slices.DeleteFunc(recs, func(r record) bool { return r.a.Time.Before(from) || !o.keep(r.a) })
 	slices.SortStableFunc(recs, func(x, y record) int { return x.a.Time.Compare(y.a.Time) })
-	if from.IsZero() && len(recs) > 0 {
-		from = recs[0].a.Time
-	}
 	return tails, recs, from
+}
+
+// readOlder reads the end of base's newest older file, for a log that
+// rotated a moment ago; more says there are lines before those. was is the
+// file already read as base: when a rotation just made it the older one,
+// it isn't read twice.
+func readOlder(base string, was os.FileInfo, o logOpts) (recs []record, more bool) {
+	t := &tail{path: rotated(base, 1)}
+	more = t.openLast(watchTail)
+	defer t.close()
+	if t.f == nil {
+		return nil, false
+	}
+	if fi, err := t.f.Stat(); err != nil || was != nil && os.SameFile(fi, was) {
+		return nil, true
+	}
+	recs = t.drain(o)
+	_, err := os.Stat(rotated(base, 2))
+	return recs, more || err == nil
 }
 
 func closeTails(tails map[string]*tail) {

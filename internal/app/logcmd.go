@@ -489,7 +489,7 @@ func (t *tail) close() {
 // access-log JSON.
 func (t *tail) reportBad(errOut io.Writer) {
 	if t.bad > 0 {
-		fmt.Fprintf(errOut, "secret-proxy log: %d lines in %s are not access-log JSON (skipped)\n", t.bad, t.path)
+		fmt.Fprintf(errOut, "secret-proxy: %d lines in %s are not access-log JSON (skipped)\n", t.bad, t.path)
 		t.bad = 0
 	}
 }

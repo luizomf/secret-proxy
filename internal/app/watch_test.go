@@ -35,6 +35,15 @@ func tunnelLine(event string, t time.Time, host string, ms int64) access {
 	return access{Time: t, Sandbox: "host", Method: "CONNECT", Host: host, Verdict: verdictPassthrough, Event: event, Status: 200, MS: ms}
 }
 
+// session is a line of a Redis relay session that lasts 10 s.
+func session(event, reason string) access {
+	a := access{Time: at(-9), Sandbox: "host", Method: "REDIS", Host: "cache.example:6379", Verdict: verdictSwapped, Secrets: []string{"REDIS_PASS"}, Status: 200, Event: event, Reason: reason}
+	if event == "close" {
+		a.Time, a.MS = a.Time.Add(10*time.Second), 10_000
+	}
+	return a
+}
+
 func rowText(m *watchModel) []string {
 	var out []string
 	for _, l := range m.render(100, 40, fixtureNow, false)[3:] {
@@ -113,9 +122,15 @@ func TestWatchRows(t *testing.T) {
 			[]string{"● api.acme.example ACME_API_KEY 200 212ms", "● api.acme.example ACME_API_KEY 401 212ms", "● site-bot > api.acme.example ACME_API_KEY 200 212ms"},
 		},
 		{
-			"check's request without the key shows only when it was let in",
+			// Any client can send check's header: hidden, it would hide a call.
+			"check's request without the key shows, let in or not",
 			watchRecs(keyless, keylessTaken),
-			[]string{"○ api.acme.example no key (check) 200 0ms"},
+			[]string{"○ api.acme.example check, no key 401 0ms", "○ api.acme.example check, no key 200 0ms"},
+		},
+		{
+			"a session cut by the relay closes, and a row says why",
+			watchRecs(session("open", ""), session("close", "redis CONFIG")),
+			[]string{"● cache.example:6379 REDIS_PASS 10s", "! cache.example:6379 REDIS_PASS: redis CONFIG 10s"},
 		},
 		{
 			"a tunnel is one call: open, then how long it lasted",
@@ -168,6 +183,8 @@ func TestShownHost(t *testing.T) {
 		"0123456789abcdef0123456789abcdef.r2.storage.example:443":  "[id].r2.storage.example",
 		"bucket-x7k2q9ab3dw1.s3.storage.example:443":               "bucket-[id].s3.storage.example",
 		"6f1c1a52-8a4e-4a57-9d3c-0b1f5a3e7c21.hooks.example:443":   "[id].hooks.example",
+		"0123456789abcdef0123456789abcdef.example:443":             "[id].example",
+		"[fe80::1%anything-typed-here]:443":                        "fe80::1%[id]",
 		"123456789012.ecr.us-east-1.cloud.example:443":             "[id].ecr.us-east-1.cloud.example",
 		"qwertyuiopasdfghjklzxcvbnmqwerty.tunnel.home.example:443": "[id].tunnel.home.example",
 	} {
@@ -318,6 +335,63 @@ func TestWatchIdle(t *testing.T) {
 	}
 }
 
+// Once the proxy left refused lines out of the log, the counts say there
+// were more.
+func TestWatchDropped(t *testing.T) {
+	m := &watchModel{}
+	m.add(watchRecs(access{Time: at(-1), Sandbox: "s1", Method: "-", Host: "-", Verdict: verdictBlocked, Event: "dropped", Reason: "4321 refused or failed lines not logged"}))
+	if got := m.render(100, 24, fixtureNow, false)[1]; got != "● 0 key  ! 0+ failed  ✗ 0+ blocked" {
+		t.Errorf("legend: %q", got)
+	}
+}
+
+// Right after a rotation the older file is read too, and never twice.
+func TestWatchStartAfterRotation(t *testing.T) {
+	setLogNow(t, fixtureNow)
+	dir := t.TempDir()
+	refused := func(minute int) access {
+		return access{Time: at(minute), Sandbox: "host", Method: "CONNECT", Host: "evil.example:443", Verdict: verdictBlocked, Status: 403}
+	}
+	writeFixture(t, dir, accessLogFile+".1", refused(-90), refused(-10), refused(-9))
+	writeFixture(t, dir, accessLogFile, swappedAt(at(-1), "a.example:443", 200, "A"))
+	o := logOpts{state: dir, since: time.Hour}
+	tails, recs, from := watchStart(o)
+	closeTails(tails)
+	if len(recs) != 3 || !from.Equal(at(-60)) {
+		t.Errorf("%d lines from %v, want 3 from %v", len(recs), from, at(-60))
+	}
+	// Files older still, not read: the counts start at the first line that was.
+	writeFixture(t, dir, accessLogFile+".1", refused(-10), refused(-9))
+	writeFixture(t, dir, accessLogFile+".2", refused(-20))
+	tails, recs, from = watchStart(o)
+	closeTails(tails)
+	if len(recs) != 3 || !from.Equal(at(-10)) {
+		t.Errorf("%d lines from %v, want 3 from %v", len(recs), from, at(-10))
+	}
+	// The file read as the current one has just become the older one.
+	fi, err := os.Stat(filepath.Join(dir, accessLogFile+".1"))
+	must(t, err)
+	if got, more := readOlder(filepath.Join(dir, accessLogFile), fi, o); len(got) > 0 || !more {
+		t.Errorf("read twice: %d lines, more %v", len(got), more)
+	}
+}
+
+// The terminal is put back as it was: wrap, cursor, main screen.
+func TestWatchTerminalRestores(t *testing.T) {
+	dir := t.TempDir()
+	f, err := os.Create(filepath.Join(dir, "tty"))
+	must(t, err)
+	defer f.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	must(t, watchTerminal(ctx, logOpts{state: dir, since: time.Hour}, f))
+	b, err := os.ReadFile(f.Name())
+	must(t, err)
+	if s := string(b); !strings.HasPrefix(s, "\x1b[?1049h\x1b[?25l\x1b[?7l") || !strings.HasSuffix(s, "\x1b[?7h\x1b[?25h\x1b[?1049l") || !strings.Contains(s, "no calls yet") {
+		t.Errorf("wrote %q", s)
+	}
+}
+
 // The first screen reads the end of a big log, from a whole line on, and
 // says from when its counts are.
 func TestWatchReadsTheEnd(t *testing.T) {
@@ -337,5 +411,11 @@ func TestWatchReadsTheEnd(t *testing.T) {
 		if x.bad != 0 {
 			t.Errorf("%d lines cut in half", x.bad)
 		}
+	}
+	// A filter doesn't change how far back the lines read go.
+	filtered, recs, since := watchStart(logOpts{state: dir, since: time.Hour, verdict: verdictBlocked})
+	defer closeTails(filtered)
+	if len(recs) != 0 || !since.Equal(from) {
+		t.Errorf("filtered: %d lines from %v, want none from %v", len(recs), since, from)
 	}
 }

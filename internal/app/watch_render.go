@@ -28,8 +28,8 @@ const watchMaxRows = 500
 type watchKey struct {
 	who, host, detail string
 	kind              watchKind
-	status            int // 400 and up; 0 for the rest, which all went well
-	check             bool
+	status            int    // 400 and up; 0 for the rest, which all went well
+	check             string // checkNote
 }
 
 type watchRow struct {
@@ -58,6 +58,7 @@ type watchModel struct {
 	keys    []*keyUse
 	minutes map[int64]int // calls by minute, for the chart
 	bad     int           // lines that weren't access-log JSON
+	dropped bool          // the proxy left refused or failed lines out of the log
 	batch   int
 	drawn   int64 // the minute on screen
 }
@@ -76,24 +77,21 @@ func (m *watchModel) add(recs []record) {
 	}
 }
 
-// expectedRefusal: check asked without the key and was refused, as it
-// should be. That is no news.
-func expectedRefusal(a access) bool {
-	return a.CheckKeyless && a.Verdict == verdictPassthrough && a.Status >= 400 && a.Status < 500
-}
-
 func (m *watchModel) addOne(a access) {
-	if expectedRefusal(a) {
-		return
-	}
-	k := watchKey{who: a.Sandbox, host: a.Host, detail: watchDetail(a), kind: kindOf(a), check: a.Check != ""}
+	k := watchKey{who: a.Sandbox, host: a.Host, detail: watchDetail(a), kind: kindOf(a), check: checkNote(a)}
 	if a.Status >= 400 {
 		k.status = a.Status
 	}
 	began := a.Time.Add(-time.Duration(a.MS) * time.Millisecond)
+	if m.from.IsZero() {
+		m.from = a.Time
+	}
 	if a.Event == "close" {
 		m.closeOne(k, began, a.MS)
-		return
+		if a.Reason == "" {
+			return
+		}
+		k.kind = kindFailed // cut before its end: a row of its own says why
 	}
 	i := len(m.rows) - 1
 	for i >= 0 && m.rows[i].watchKey != k {
@@ -117,9 +115,14 @@ func (m *watchModel) addOne(a access) {
 		row.opened = append(row.opened, began)
 	}
 	if a.Event == "dropped" {
-		return // it stands for many lines, and says how many
+		m.dropped = true // it stands for many lines, and says how many
+		return
 	}
 	m.counts[k.kind]++
+	if a.Event == "close" {
+		row.status = 0 // a session's 200 says it began well, not how it ended
+		return         // and the call was counted when it opened
+	}
 	if m.minutes == nil {
 		m.minutes = map[int64]int{}
 	}
@@ -178,6 +181,18 @@ func (m *watchModel) useKey(name string, at time.Time) {
 	m.keys[i].last = at
 }
 
+// checkNote marks a line whose request carried a check id, in log's
+// words. Any client can send one, so such a line counts like the others.
+func checkNote(a access) string {
+	switch {
+	case a.CheckKeyless:
+		return " (check, no key)"
+	case a.Check != "":
+		return " (check)"
+	}
+	return ""
+}
+
 // watchDetail is what a row says beside its host: the keys' names, or
 // why it went wrong.
 func watchDetail(a access) string {
@@ -211,12 +226,14 @@ func shownHost(hostport string) string {
 	if err != nil {
 		return safeText(hostport)
 	}
-	if _, err := netip.ParseAddr(host); err != nil {
+	if ip, err := netip.ParseAddr(host); err != nil {
 		labels := strings.Split(host, ".")
-		for i := range len(labels) - 2 { // the registered name stays
+		for i := range max(len(labels)-1, 1) { // all but the top-level domain
 			labels[i] = hideIDs(labels[i])
 		}
 		host = strings.Join(labels, ".")
+	} else if ip.Zone() != "" {
+		host = ip.WithZone("").String() + "%[id]" // a zone is any text the client chose
 	}
 	if port == "443" {
 		return safeText(host)
@@ -251,11 +268,8 @@ func looksLikeID(s string) bool {
 	return len(s) >= 28 || len(s) >= 12 && digits >= 2 || len(s) >= 9 && digits >= 4
 }
 
-// watchPlainLine is one call for a pipe; "" for what isn't one.
+// watchPlainLine is one log line for a pipe.
 func watchPlainLine(a access) string {
-	if expectedRefusal(a) {
-		return ""
-	}
 	cols := []string{a.Time.Local().Format("01-02 15:04:05"), watchLooks[kindOf(a)].name, callName(a.Sandbox, a.Host)}
 	if d := watchDetail(a); d != "" {
 		cols = append(cols, d)
@@ -268,8 +282,8 @@ func watchPlainLine(a access) string {
 	case "":
 		cols = append(cols, strconv.Itoa(a.Status), fmtMS(a.MS))
 	}
-	if a.Check != "" {
-		cols = append(cols, "check")
+	if c := checkNote(a); c != "" {
+		cols = append(cols, c[1:])
 	}
 	return strings.Join(cols, "  ")
 }
@@ -398,7 +412,10 @@ const (
 
 // render draws the screen: at most h lines, none wider than w.
 func (m *watchModel) render(w, h int, now time.Time, color bool) []string {
-	title := []span{{"secret-proxy", sgrBold}, {" since " + clockOrDate(m.from, now), sgrDim}}
+	title := []span{{"secret-proxy", sgrBold}}
+	if !m.from.IsZero() {
+		title = append(title, span{" since " + clockOrDate(m.from, now), sgrDim})
+	}
 	head := [][]span{
 		spread(title, m.chart(w-cols(title)-2, now), w),
 		m.legend(w),
@@ -478,13 +495,17 @@ func (m *watchModel) legend(w int) []span {
 		var out []span
 		for k, look := range watchLooks {
 			n := m.counts[k]
-			if n == 0 && watchKind(k) != kindKey {
+			refused := watchKind(k) == kindFailed || watchKind(k) == kindBlocked
+			if n == 0 && watchKind(k) != kindKey && (!m.dropped || !refused) {
 				continue
 			}
 			if len(out) > 0 {
 				out = append(out, span{"  ", ""})
 			}
 			text := " " + fmtCount(n)
+			if refused && m.dropped {
+				text += "+" // the log itself says there were more
+			}
 			if names {
 				text += " " + look.name
 			}
@@ -545,8 +566,11 @@ func (m *watchModel) rowLines(r *watchRow, w int, now time.Time) [][]span {
 		}
 	default:
 	}
-	if r.check {
-		hostSGR, more = sgrDim, " (check)"
+	if r.check != "" {
+		hostSGR, more = sgrDim, r.check
+	}
+	if r.check == " (check, no key)" && r.kind == kindNoKey {
+		detail, more = "check, no key", ""
 	}
 	if r.batch == m.batch {
 		timeSGR = "" // touched by the last lines that came

@@ -165,15 +165,21 @@ keys  ACME_API_KEY ×1  GH_TOKEN ×88  R2_ACCESS_KEY_ID ×2  +1
 
 - The same call again within a minute stays one row, moved to the end with
   a count. A status in color came from the server (or from the proxy, on
-  a `!` or `✗` row). `(check)` is `secret-proxy check` or `doctor` asking;
-  its second request, refused without the key as it should be, is left out.
+  a `!` or `✗` row). `(check)` is a request with a check id, which
+  `secret-proxy check` and `doctor` send (any client can); `check, no key`
+  is their second one, without the key, where a `401` is the right answer.
 - A tunnel shows `open`, then how long it lasted. One cut short by the
-  proxy being killed stays `open`: the log has no end for it.
+  proxy being killed stays `open`: the log has no end for it. A database
+  session a relay cut gets a `!` row of its own, with the reason.
+- A `+` after a count (`✗ 100+ blocked`): the proxy left refused or
+  failed lines out of the log (its limit is above), so there were more.
 - A sandbox's calls read `NAME > host`. The host's own programs all log as
   `host`, so the screen can't say which of them called.
 - `-since` (default `1h`) is how far back the first screen looks, at most
-  the last MiB of each file. `-sandbox` and `-verdict` filter as in `log`.
-- Piped (or with `TERM=dumb`) it prints one plain line per call;
+  the last MiB of each log and of its newest older file. `since` at the top
+  is where the counts really start. `-sandbox` and `-verdict` filter as in `log`.
+- Piped (or with `TERM=dumb`) it prints the last 50 lines, then each new
+  one, plain (a tunnel has two: open, closed);
   `NO_COLOR` keeps the screen and drops the color. Under 72 columns a row
   takes two lines.
 
@@ -182,5 +188,7 @@ only what changed; the proxy doesn't know it is there. What it shows is
 the access log's, so no header, body, path, query or value, and less than
 that where a name itself may tell: a part of a host name that looks like
 an id or a token (an account's own host, a webhook's) shows as `[id]`.
-That is a guess by its shape, so a short or wordy one still shows.
+That is a guess by its shape, so a short or wordy one still shows, and
+so do your internal names and addresses: mind them before you share the
+screen.
 `secret-proxy log` has every name whole.
