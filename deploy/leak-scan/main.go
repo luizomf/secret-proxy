@@ -20,7 +20,8 @@
 //
 // -pushed reads git's pre-push lines on standard input and scans what each
 // push would publish instead: the commits' authors, messages and diffs
-// (for a new branch, the commits no remote ref has) and the ref names.
+// (for a new branch, the commits no remote ref has), an annotated tag's
+// name, tagger and message, and the ref names.
 //
 // -github scans the text written on GitHub instead (github.go): the open
 // issues and pull requests (-all: every one; or the numbers given), with
@@ -54,6 +55,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"regexp/syntax"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -410,7 +412,7 @@ func (s *scanner) blobs(oids []string) (map[string][]byte, error) {
 	if len(oids) == 0 {
 		return got, nil
 	}
-	cmd := exec.Command("git", "-C", s.dir, "cat-file", "--batch") //nolint:gosec // G204: git with our own arguments
+	cmd := exec.Command("git", "--no-replace-objects", "-C", s.dir, "cat-file", "--batch") //nolint:gosec // G204: git with our own arguments
 	cmd.Stdin = strings.NewReader(strings.Join(oids, "\n") + "\n")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -543,6 +545,44 @@ func (s *scanner) diffs(revs ...string) error {
 	return nil
 }
 
+// tag scans the annotated tag oid names, and the ones it tags in turn: each
+// one's own name, tagger and message. Anything else has none to scan.
+func (s *scanner) tag(oid string) error {
+	for {
+		kind, err := s.output("cat-file", "-t", oid)
+		if err != nil || strings.TrimSpace(string(kind)) != "tag" {
+			return err
+		}
+		body, err := s.output("cat-file", "tag", oid)
+		if err != nil {
+			return err
+		}
+		head, message, _ := bytes.Cut(body, []byte("\n\n"))
+		lines := bytes.Split(head, []byte("\n"))
+		target, ok := bytes.CutPrefix(lines[0], []byte("object "))
+		if !ok {
+			return fmt.Errorf("tag object %.12s doesn't start with the object it tags", oid)
+		}
+		label := fmt.Sprintf("tag object %.12s (git cat-file tag %.12s)", oid, oid)
+		lines[0] = nil
+		for i, l := range lines {
+			// Each name alone, so a pattern's ^ and $ work. The lines keep
+			// their places: a hit's number is cat-file's.
+			if name, ok := bytes.CutPrefix(l, []byte("tag ")); ok {
+				lines[i] = name
+			}
+			if who, ok := bytes.CutPrefix(l, []byte("tagger ")); ok {
+				name, rest, _ := bytes.Cut(who, []byte(" <"))
+				email, _, _ := bytes.Cut(rest, []byte("> "))
+				s.scan(label+" tagger name", name)
+				s.scan(label+" tagger email", email)
+			}
+		}
+		s.scan(label, slices.Concat(bytes.Join(lines, []byte("\n")), []byte("\n\n"), message))
+		oid = string(target)
+	}
+}
+
 // pushed scans what a push publishes, from git's pre-push lines:
 // "<local ref> <local oid> <remote ref> <remote oid>".
 func (s *scanner) pushed(in io.Reader) error {
@@ -563,6 +603,9 @@ func (s *scanner) pushed(in io.Reader) error {
 		}
 		if strings.Trim(f[1], "0") == "" {
 			continue // a deletion publishes nothing
+		}
+		if err := s.tag(f[1]); err != nil {
+			return err
 		}
 		// What no remote has yet: a rebased branch's force-push brings
 		// main's commits along, and those are published already. Any remote
@@ -586,8 +629,9 @@ func (s *scanner) git(args ...string) error {
 	return err
 }
 
+// output runs git without replace refs: a push sends the real objects.
 func (s *scanner) output(args ...string) ([]byte, error) {
-	cmd := exec.Command("git", append([]string{"-C", s.dir}, args...)...) //nolint:gosec // G204: git with our own arguments
+	cmd := exec.Command("git", append([]string{"--no-replace-objects", "-C", s.dir}, args...)...) //nolint:gosec // G204: git with our own arguments
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
