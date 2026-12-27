@@ -76,7 +76,4 @@ human has reviewed the code or its security. The author's own machines run it.
 
 ## License
 
-Copyright (C) 2026 Otávio Miranda. [AGPL-3.0-or-later](LICENSE): use it,
-change it and share it freely. If you distribute a modified version, or run
-one as a service others use over a network, you must offer its source under
-the same license.
+[MIT](LICENSE). Copyright (c) 2026 Luiz Otávio Miranda.
