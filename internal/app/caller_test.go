@@ -78,6 +78,8 @@ func TestAccessLogProgram(t *testing.T) {
 		}
 	}
 	hc := e.client()
+	// A connection closed with its answer may be gone before the lookup ends.
+	hc.Transport.(*http.Transport).DisableKeepAlives = false
 	get(hc, "https://"+apiHost+"/x", "Bearer "+ph)
 	expect("swapped", func(a access) bool { return a.Verdict == verdictSwapped })
 	get(hc, "http://other.proxytest.invalid/x", "")
